@@ -26,9 +26,13 @@
 #       starts EFI/BOOT/BOOTAA64.EFI, and the loader boots
 #       /boot/kernel.RPI5/kernel and the pool's bootfs as on a PC. So
 #       pkg upgrade updates the kernel, and bectl activate works.
-#     - Older media start the kernel straight from the FAT (PAYLOAD=
-#       firmware): cmdline.txt names the root dataset, and the kernel
-#       imports the pool itself.
+#     - Straight from the FAT (PAYLOAD=firmware): cmdline.txt names the
+#       root dataset, and the kernel imports the pool itself. Install media
+#       boot this way (they must boot from USB, which U-Boot can't read on a
+#       Pi 5), and so does an install ONTO a USB disk.
+#     A Pi install takes the U-Boot path whenever the medium carries
+#     u-boot.bin and the target isn't USB, however the medium itself booted
+#     (nextbsd/nextbsd#757); see pick_pi_payload.
 #   * Copy mode (-c) makes ZFS too, in a pool of its own (NextBSD-xxxx): from
 #     a ZFS system by zfs send, from a UFS one by cpdup -- the way an
 #     existing UFS install moves to ZFS. Install-over (-U) on a ZFS disk
@@ -251,6 +255,53 @@ find_boot_source() {
 }
 BOOTSRC=""
 
+# boot_source_has <file>: whether the medium's boot partition (see
+# find_boot_source) holds <file>. Reads it through the mount the live system
+# already has (diskarbitrationd's, under /Volumes) or a read-only one of its
+# own, unmounted again before returning.
+boot_source_has() {
+	find_boot_source || return 1
+	_dir=$(mount | while read -r line; do
+		[ "$(echo "$line" | cut -d' ' -f1)" = "$BOOTSRC" ] || continue
+		echo "$line" | sed 's/^[^ ]* on \(.*\) (.*)/\1/'
+		break
+	done)
+	if [ -n "$_dir" ]; then
+		[ -f "$_dir/$1" ]
+		return
+	fi
+	mkdir -p "$SRCBOOT" && mount -o ro -t msdosfs "$BOOTSRC" "$SRCBOOT" 2>/dev/null || return 1
+	_rc=1
+	[ -f "$SRCBOOT/$1" ] && _rc=0
+	umount "$SRCBOOT"
+	return $_rc
+}
+
+# Is the target on USB? The kernel may then look for its root before the disk
+# has attached (and on a Pi, U-Boot can't read it at all): measured on a Pi 500+ with a USB SSD, the first try ran too
+# early and only vfs.mountroot.timeout made it boot (nextbsd-userland#658).
+is_usb_disk() {
+	camcontrol devlist -v 2>/dev/null | awk -v d="$DISK" '
+		/^scbus/ { usb = ($0 ~ /umass/); next }
+		usb && $0 ~ ("[(,]" d "[,)]") { found = 1 }
+		END { exit !found }'
+}
+
+# pick_pi_payload: on a Raspberry Pi, how the INSTALLED disk boots, which
+# needn't be how the medium booted (nextbsd/nextbsd#757). Install media start
+# kernel8.img straight from the FAT, so they boot from USB too; the installed
+# system goes through U-Boot and loader.efi, so pkg upgrade updates its kernel
+# and boot environments work. Two exceptions keep the firmware-direct boot:
+#   - a USB target: U-Boot can't read USB on a Pi 5 (it sits behind RP1);
+#   - a medium without u-boot.bin: there is nothing to start the loader with.
+pick_pi_payload() {
+	if is_usb_disk; then
+		PAYLOAD=firmware
+	elif boot_source_has u-boot.bin; then
+		PAYLOAD=efi
+	fi
+}
+
 while getopts "d:Uc" o; do
 	case "$o" in
 		d) DISK=$OPTARG ;;
@@ -331,6 +382,10 @@ case "${NEXTBSD_BOARD:-}" in
 fdtboot) LAYOUT=mbr-fat; PAYLOAD=firmware ;;
 generic) LAYOUT=gpt;     PAYLOAD=efi      ;;
 esac
+# On a Pi the target decides, not how the medium booted (unless overridden).
+if [ "$LAYOUT" = mbr-fat ] && [ -z "${NEXTBSD_PAYLOAD:-}${NEXTBSD_BOARD:-}" ]; then
+	pick_pi_payload
+fi
 
 progress() { printf 'PROGRESS\t%s\n' "$1"; }
 status()   { printf 'STATUS\t%s\n'   "$1"; }
@@ -397,16 +452,6 @@ release_target_pools() {
 		[ -e "/dev/$p" ] || continue
 		run zpool labelclear -f "/dev/$p" 2>/dev/null || true
 	done
-}
-
-# Is the target on USB? The kernel may then look for its root before the disk
-# has attached: measured on a Pi 500+ with a USB SSD, the first try ran too
-# early and only vfs.mountroot.timeout made it boot (nextbsd-userland#658).
-is_usb_disk() {
-	camcontrol devlist -v 2>/dev/null | awk -v d="$DISK" '
-		/^scbus/ { usb = ($0 ~ /umass/); next }
-		usb && $0 ~ ("[(,]" d "[,)]") { found = 1 }
-		END { exit !found }'
 }
 
 # The pool and its datasets, mounted under $MNT (the altroot). Everything not
@@ -1013,6 +1058,13 @@ if [ "$LAYOUT" = mbr-fat ] || [ "$PAYLOAD" = firmware ]; then
 				# tryboot flag is set, so a copied one could start
 				# something else on the new disk.
 				tryboot.txt*) continue ;;
+				# The U-Boot path boots /boot/kernel.RPI5/kernel from
+				# the root file system. The medium's kernel8.img would
+				# never be started and never be updated, and its
+				# cmdline.txt is read only by a kernel the firmware
+				# starts itself (nextbsd/nextbsd#757).
+				kernel8.img|cmdline.txt)
+					[ "$PAYLOAD" = efi ] && continue ;;
 				esac
 				cp -R "$f" "$BOOTMNT/"
 			done
@@ -1055,6 +1107,10 @@ if [ "$LAYOUT" = mbr-fat ] || [ "$PAYLOAD" = firmware ]; then
 			printf 'kernel=u-boot.bin\n' >> "$BOOTMNT/config.txt"
 		grep -qE '^[[:space:]]*dtparam=pciex1' "$BOOTMNT/config.txt" ||
 			printf '\n# U-Boot reads an NVMe drive through PCIe (nextbsd/nextbsd#687).\n[all]\ndtparam=pciex1\n' >> "$BOOTMNT/config.txt"
+	fi
+	# No cmdline.txt on this path (see the copy above), so no line naming it.
+	if [ "${NEXTBSD_DRYRUN:-0}" != 1 ] && [ -f "$BOOTMNT/u-boot.bin" ]; then
+		sed -i '' -E '/^[[:space:]]*cmdline=/d' "$BOOTMNT/config.txt"
 	fi
 	else
 	# Point the installed system at ITS OWN root.
