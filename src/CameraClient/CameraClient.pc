@@ -1,0 +1,9 @@
+prefix=/usr
+libdir=${prefix}/lib/system
+includedir=${prefix}/include
+
+Name: CameraClient
+Description: Cameras through camerad, NextBSD's camera daemon
+Version: 1.0
+Libs: -L${libdir} -Wl,-rpath,${libdir} -lCameraClient
+Cflags: -I${includedir}

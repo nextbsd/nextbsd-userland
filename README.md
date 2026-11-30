@@ -240,6 +240,44 @@ checked in), `WLAN-AIRPORT-OK` (the association-complete signal reached the
 store — the thing ipconfigd's gate waits on), and on the ipconfigd side
 `IPCFG-LINK-GATED` (DHCP deliberately held) vs `IPCFG-LINK-UP` (gate open).
 
+## Cameras (camerad)
+
+Cameras are owned by **`camerad`** (`/usr/sbin/camerad`, launchd job and Mach
+service `org.nextbsd.camerad`, nextbsd/nextbsd#657). Programs never open a
+camera device: they use **libCameraClient** (`<CameraClient/CameraClient.h>`,
+`/usr/lib/system/libCameraClient.so.1`, pkg-config `CameraClient`) to list
+cameras, open a stream in a mode, and get frames in shared memory.
+`camerad-test` does the same from the command line. Full detail: `man camerad`.
+
+```sh
+camerad-test list                                  # cameras and their modes
+camerad-test grab -f mjpeg -s 1280x720 -r 30 -n 150 -o /tmp/f.mjpg
+camerad-test watch                                 # plug and unplug events
+```
+
+- **Finding cameras:** IOKit, not devd (there is none): first-match and
+  terminated notifications on `IOUSBHostDevice`, as `wland` and `bluetoothd`
+  follow their devices. libuvc then confirms the device has a video streaming
+  interface.
+- **Driving them:** libuvc 0.0.9 (vendored, `src/libuvc`) over base libusb.
+  camerad's own thread handles libusb events and pauses while an interface's
+  alternate setting changes; FreeBSD's libusb otherwise marks the device gone
+  (`src/libuvc/VENDORED.md`).
+- **Frames:** like WindowServer's screen capture: requests over Mach (the
+  audit trailer names the program), and events plus a sealed memfd of frame
+  slots over a Unix socket (`/var/run/camerad.sock`), because NextBSD's Mach
+  can't carry descriptors or shared memory yet. Protocol:
+  `src/CameraClient/CameraProtocol.h`.
+- **Sharing:** several programs can watch one camera; it runs in one mode at a
+  time and is off whenever nobody watches.
+- **Consent:** `src/camerad/consent.c` is where nextbsd/nextbsd#658 asks the
+  user; today every program is allowed.
+
+```sh
+tail -f /var/log/camerad.log     # what it found, streams opening and ending
+ioreg -l -n ugen1.5              # the camera as IOKit sees it
+```
+
 ## Manpages
 
 Every shipped binary and library that has a man page installs it into
@@ -277,6 +315,8 @@ above; `/System/Library` and `~/Library` paths are kept as-is.
 | WLAN | `man wland` (8) | 802.11 management daemon |
 | Bluetooth | `man bluetooth` (8) | Bluetooth command-line client |
 | Bluetooth | `man bluetoothd` (8) | Bluetooth daemon |
+| camerad | `man camerad` (8) | camera daemon |
+| camerad | `man camerad-test` (1) | list cameras and take frames through camerad |
 | swapd | `man swapd` (8) | swap file manager (NextBSD's dynamic_pager) |
 | libxml2 | `man xmllint` (1), `man xmlcatalog` (1) | XML parser / validator, catalog tool |
 | libxml2 | `man libxml` (3) | libxml2 library overview |

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  org.nextbsd.camerad.plist
+
+  camerad, NextBSD's camera daemon (nextbsd/nextbsd#657). It owns the
+  cameras: it finds USB video class cameras through IOKit (IOUSBHostDevice
+  first-match and terminated notifications), runs them over libusb with
+  libuvc while a program watches, and serves programs through the Mach
+  service org.nextbsd.camerad and libCameraClient. macOS splits this
+  between UVCAssistant and CoreMediaIO; ours is one daemon, so the label is
+  ours (org.nextbsd.*), as with wland and bluetoothd.
+
+  RunAtLoad + KeepAlive: it starts at boot, so cameras plugged in before
+  anything asks for one are already known, and launchd restarts it if it
+  dies. A camera is off until a program opens a stream on it.
+
+  The log goes to /var/log/camerad.log.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.nextbsd.camerad</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/sbin/camerad</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>MachServices</key>
+    <dict>
+        <key>org.nextbsd.camerad</key>
+        <true/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/var/log/camerad.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/camerad.log</string>
+</dict>
+</plist>

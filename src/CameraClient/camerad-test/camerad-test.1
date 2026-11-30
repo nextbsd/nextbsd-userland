@@ -1,0 +1,67 @@
+.\" camerad-test(1) — check camerad from the command line.
+.\"
+.\" NextBSD-original.
+.\"
+.Dd November 29, 2026
+.Dt CAMERAD-TEST 1
+.Os NextBSD
+.Sh NAME
+.Nm camerad-test
+.Nd list cameras and take frames through camerad
+.Sh SYNOPSIS
+.Nm
+.Cm list
+.Nm
+.Cm grab
+.Op Fl c Ar camera
+.Op Fl f Cm yuyv | mjpeg
+.Op Fl s Ar width Ns Cm x Ns Ar height
+.Op Fl r Ar fps
+.Op Fl n Ar frames
+.Op Fl t Ar seconds
+.Op Fl o Ar file
+.Nm
+.Cm watch
+.Op Fl t Ar seconds
+.Sh DESCRIPTION
+.Nm
+talks to
+.Xr camerad 8
+through libCameraClient, the way programs do.
+.Bl -tag -width indent
+.It Cm list
+Show each camera: its id, name, USB ids, where it is plugged in, and the
+formats, sizes and frame rates it offers.
+.It Cm grab
+Open a stream on a camera (the first one, or
+.Fl c Ar camera ) ,
+take
+.Fl n Ar frames
+(100 by default) or as many as come in
+.Fl t Ar seconds ,
+and print how many came, how many were dropped, and the frame rate.
+.Fl f ,
+.Fl s
+and
+.Fl r
+pick the mode; without them the stream gets the mode the camera is
+already running in, or its first mode.
+With
+.Fl o Ar file
+every frame is written to
+.Ar file ,
+one after another: raw YUYV frames, or the JPEG images of an MJPEG stream.
+.It Cm watch
+List the cameras, then print cameras as they are plugged in and out, for
+.Fl t Ar seconds
+or until interrupted.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when it got what it asked for, and 1 otherwise.
+.Sh EXAMPLES
+Take five seconds of 1280x720 MJPEG at 30 frames per second:
+.Pp
+.Dl camerad-test grab -f mjpeg -s 1280x720 -r 30 -t 5 -o /tmp/frames.mjpg
+.Sh SEE ALSO
+.Xr camerad 8

@@ -1,0 +1,92 @@
+.\" camerad(8) — NextBSD camera daemon.
+.\"
+.\" NextBSD-original: camerad is NextBSD's own (its macOS counterparts,
+.\" UVCAssistant and CoreMediaIO, are closed and undocumented).
+.\"
+.Dd November 29, 2026
+.Dt CAMERAD 8
+.Os NextBSD
+.Sh NAME
+.Nm camerad
+.Nd camera daemon
+.Sh SYNOPSIS
+.Nm
+.Op Fl d
+.Op Fl n Ar service
+.Op Fl s Ar socket
+.Sh DESCRIPTION
+.Nm
+owns the cameras on NextBSD.
+Programs never open a camera device: they ask
+.Nm
+for a camera through libCameraClient
+.Pq In CameraClient/CameraClient.h ,
+and get its frames in shared memory.
+.Nm
+is started by
+.Xr launchd 8
+as
+.Ql org.nextbsd.camerad
+and serves the Mach service of the same name.
+.Pp
+.Nm
+finds USB video class (UVC) cameras through IOKit, following
+.Ql IOUSBHostDevice
+entries in the I/O Registry as they appear and go away, so cameras
+plugged in or out while it runs are added to and removed from the list
+programs see.
+It drives them over
+.Xr libusb 3
+with the libuvc library, in MJPEG, YUYV and the other formats a camera
+offers, over isochronous or bulk endpoints.
+.Pp
+Several programs may watch one camera at once.
+A camera runs in one mode (format, size and frame rate) at a time: the
+first program picks it, and a program asking for another mode while it runs
+is refused
+.Pq Er EBUSY
+unless it leaves the mode to
+.Nm .
+A camera is on only while some program watches it, and turns off when the
+last one closes its stream, quits or crashes.
+.Nm
+keeps the frame rate a program asked for by turning off the camera's
+auto-exposure priority, which would otherwise lower the rate in dim light.
+.Pp
+The options are as follows:
+.Bl -tag -width indent
+.It Fl d
+Also log debug-level lines: every USB device IOKit reports and why it is
+or isn't a camera, the modes of each camera, short frames dropped.
+.It Fl n Ar service
+Check in under another Mach service name, to test a
+.Nm
+beside the running one
+.Po
+clients find it through the
+.Ev CAMERAD_SERVICE
+environment variable
+.Pc .
+.It Fl s Ar socket
+Serve the event socket at another path.
+.El
+.Sh FILES
+.Bl -tag -width indent -compact
+.It Pa /System/Library/LaunchDaemons/org.nextbsd.camerad.plist
+the
+.Xr launchd 8
+job
+.It Pa /var/run/camerad.sock
+the event socket: camera list changes, stream states, frames, and the
+shared-memory frame buffers
+.It Pa /var/log/camerad.log
+the log
+.El
+.Sh SEE ALSO
+.Xr camerad-test 1 ,
+.Xr libusb 3 ,
+.Xr ioreg 8 ,
+.Xr launchd 8
+.Sh HISTORY
+.Nm
+first appeared in NextBSD 27.0.
