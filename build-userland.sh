@@ -984,7 +984,18 @@ $CROSS_CC --sysroot="$SYSROOT" \
     "$SRC/Bluetooth/bluetooth.c" "$BT_MIG/bluetoothUser.c" \
     -llaunch -lsystem_kernel
 test -x "$DESTDIR/usr/sbin/bluetooth" || { echo "FAIL: /usr/sbin/bluetooth not built"; exit 1; }
-echo "==> bluetoothd + bluetooth built"
+
+comp "btuart (HCI over a UART)"
+# bluetoothd's helper for UART controllers (nextbsd#765): Broadcom patch RAM
+# upload, then an H4 relay between the tty and ng_hci. Plain C on libc and
+# libnetgraph, linked like the CLI.
+mkdir -p "$DESTDIR/usr/libexec"
+$CROSS_CC --sysroot="$SYSROOT" -O2 -Wall -Wextra \
+    -I"$SYSROOT/usr/include" -L"$SYSROOT/usr/lib" \
+    -o "$DESTDIR/usr/libexec/btuart" \
+    "$SRC/Bluetooth/btuart/btuart.c" -lnetgraph
+test -x "$DESTDIR/usr/libexec/btuart" || { echo "FAIL: /usr/libexec/btuart not built"; exit 1; }
+echo "==> bluetoothd + bluetooth + btuart built"
 
 # ---- camerad + libCameraClient + camerad-test (nextbsd/nextbsd#657) ---------
 # NextBSD's camera daemon. camerad follows IOUSBHostDevice through libIOKit

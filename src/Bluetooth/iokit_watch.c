@@ -274,13 +274,15 @@ iokit_watch_start(int wake_fd)
 	kern_return_t kr;
 	int fd;
 
+	/* Posted events (iokit_watch_post) wake the loop even without it. */
+	g_wake_fd = wake_fd;
+
 	/* No /dev/ioregistry: a kernel without the in-kernel registry. */
 	fd = open("/dev/ioregistry", O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return (-1);
 	(void)close(fd);
 
-	g_wake_fd = wake_fd;
 	g_notify = IONotificationPortCreate(kIOMainPortDefault);
 	if (g_notify == NULL) {
 		xlog("IONotificationPortCreate failed");
@@ -342,7 +344,6 @@ fail:
 		dispatch_release(g_queue);
 		g_queue = NULL;
 	}
-	g_wake_fd = -1;
 
 	/* Drop anything the failed arming queued. */
 	{
@@ -373,4 +374,11 @@ iokit_watch_next(struct bt_iokit_event *ev)
 	*ev = n->ev;
 	free(n);
 	return (true);
+}
+
+void
+iokit_watch_post(const struct bt_iokit_event *ev)
+{
+	enqueue(ev);
+	wake_main_loop();
 }

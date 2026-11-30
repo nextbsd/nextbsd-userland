@@ -46,6 +46,14 @@ typedef void	(*child_exit_fn)(void *ctx, struct child *c, int status);
 struct child	*child_spawn(const char *path, char *const argv[],
 		    dispatch_queue_t q, child_exit_fn fn, void *ctx);
 
+/*
+ * The same, but `pass_fd` (when >= 0) is the child's descriptor 3 rather
+ * than closed: a pipe the child reports on (uart.c's readiness pipe).
+ */
+struct child	*child_spawn_fd(const char *path, char *const argv[],
+		    dispatch_queue_t q, child_exit_fn fn, void *ctx,
+		    int pass_fd);
+
 /* Ask the child to exit; kill it after `grace_ms`. Safe to call again. */
 void		child_stop(struct child *c, int grace_ms);
 

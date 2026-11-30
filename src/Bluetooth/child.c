@@ -112,6 +112,13 @@ struct child *
 child_spawn(const char *path, char *const argv[], dispatch_queue_t q,
     child_exit_fn fn, void *ctx)
 {
+	return (child_spawn_fd(path, argv, q, fn, ctx, -1));
+}
+
+struct child *
+child_spawn_fd(const char *path, char *const argv[], dispatch_queue_t q,
+    child_exit_fn fn, void *ctx, int pass_fd)
+{
 	posix_spawn_file_actions_t fa;
 	posix_spawnattr_t attr;
 	sigset_t none, all;
@@ -139,8 +146,18 @@ child_spawn(const char *path, char *const argv[], dispatch_queue_t q,
 	}
 	(void)posix_spawn_file_actions_addopen(&fa, STDIN_FILENO,
 	    "/dev/null", O_RDONLY, 0);
-	/* The HCI, L2CAP and SDP sockets are bluetoothd's alone. */
-	(void)posix_spawn_file_actions_addclosefrom_np(&fa, STDERR_FILENO + 1);
+	/*
+	 * The HCI, L2CAP and SDP sockets are bluetoothd's alone. A passed
+	 * descriptor becomes 3 (dup2 clears its close-on-exec) and survives.
+	 */
+	if (pass_fd >= 0) {
+		(void)posix_spawn_file_actions_adddup2(&fa, pass_fd,
+		    STDERR_FILENO + 1);
+		(void)posix_spawn_file_actions_addclosefrom_np(&fa,
+		    STDERR_FILENO + 2);
+	} else
+		(void)posix_spawn_file_actions_addclosefrom_np(&fa,
+		    STDERR_FILENO + 1);
 	(void)sigemptyset(&none);
 	(void)sigfillset(&all);
 	(void)sigdelset(&all, SIGKILL);
