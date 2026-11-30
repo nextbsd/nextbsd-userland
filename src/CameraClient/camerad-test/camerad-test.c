@@ -66,8 +66,9 @@ usage(void)
 }
 
 static void
-print_camera(const camera_info_t *cam, bool modes)
+print_camera(camera_connection_t *c, const camera_info_t *cam, bool modes)
 {
+	camera_mode_t run;
 	char f[5];
 	size_t i;
 	uint32_t k;
@@ -79,6 +80,10 @@ print_camera(const camera_info_t *cam, bool modes)
 	    (unsigned long long)cam->registry_id, cam->format_count);
 	if (!modes)
 		return;
+	if (camera_running_mode(c, cam->id, &run) == 1)
+		printf("  running %s %ux%u at %g fps\n",
+		    camera_format_name(run.format, f), run.width, run.height,
+		    run.interval ? 10000000.0 / run.interval : 0.0);
 	for (i = 0; i < cam->format_count; i++) {
 		const camera_format_t *m = &cam->formats[i];
 
@@ -99,7 +104,7 @@ cmd_list(camera_connection_t *c)
 	if (n == 0)
 		printf("no cameras\n");
 	for (i = 0; i < n; i++)
-		print_camera(camera_at(c, i), true);
+		print_camera(c, camera_at(c, i), true);
 	return (0);
 }
 
@@ -260,7 +265,7 @@ cmd_grab(camera_connection_t *c, int argc, char **argv)
 			return (1);
 		}
 	}
-	print_camera(cam, false);
+	print_camera(c, cam, false);
 	start = now_ns();
 	g.stream = camera_open(c, cam->id, &mode);
 	if (g.stream == 0) {
@@ -308,7 +313,7 @@ watch_event(camera_connection_t *c, const camera_event_t *ev, void *ctx)
 		cam = camera_find(c, ev->camera_id);
 		printf("added: ");
 		if (cam != NULL)
-			print_camera(cam, false);
+			print_camera(c, cam, false);
 		else
 			printf("camera %u\n", ev->camera_id);
 	} else if (ev->type == CAMERA_EVENT_REMOVED) {

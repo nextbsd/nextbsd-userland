@@ -196,6 +196,8 @@ client_backlogged(const struct client *c)
 
 /* ---- the camera list ---- */
 
+static void client_send_camera_mode(struct client *, const struct camera *);
+
 void
 client_send_camera(struct client *c, const struct camera *cam)
 {
@@ -220,6 +222,35 @@ client_send_camera(struct client *c, const struct camera *cam)
 	memcpy(ev->modes, cam->modes, cam->nmodes * sizeof(camerad_wire_mode_t));
 	client_send(c, ev, size, -1);
 	free(ev);
+	if (cam->running)
+		client_send_camera_mode(c, cam);
+}
+
+/* Whether the camera runs, and in what mode. */
+static void
+client_send_camera_mode(struct client *c, const struct camera *cam)
+{
+	camerad_ev_camera_mode_t ev;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.hdr.size = sizeof(ev);
+	ev.hdr.type = CAMERAD_EV_CAMERA_MODE;
+	ev.camera_id = cam->id;
+	ev.running = cam->running ? 1 : 0;
+	if (cam->running)
+		ev.mode = cam->mode;
+	client_send(c, &ev, sizeof(ev), -1);
+}
+
+/* The camera turned on or off: tell everybody. */
+void
+clients_camera_mode(const struct camera *cam)
+{
+	struct client *c, *next;
+
+	TAILQ_FOREACH_SAFE(c, &g_clients, link, next)
+		if (c->sock >= 0)
+			client_send_camera_mode(c, cam);
 }
 
 void

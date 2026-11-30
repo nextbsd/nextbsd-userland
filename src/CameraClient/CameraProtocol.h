@@ -54,6 +54,11 @@
  * fails with EBUSY unless it leaves the mode to camerad (all of format,
  * width, height and interval 0), in which case it gets the running mode.
  * The camera stops when its last stream ends.
+ *
+ * Every client hears when a camera turns on or off and in what mode
+ * (CAMERAD_EV_CAMERA_MODE, after the camera's CAMERAD_EV_CAMERA if it is
+ * running then), so a program can open it in the mode it runs instead of
+ * being refused. Clients that don't know the event skip it.
  */
 #ifndef _CAMERACLIENT_CAMERAPROTOCOL_H_
 #define _CAMERACLIENT_CAMERAPROTOCOL_H_
@@ -159,6 +164,7 @@ enum {
 	CAMERAD_EV_STREAM_STATE,
 	CAMERAD_EV_STREAM_BUFFERS,	/* carries the memfd */
 	CAMERAD_EV_FRAME,
+	CAMERAD_EV_CAMERA_MODE,		/* a camera turned on or off */
 };
 
 enum {
@@ -210,6 +216,13 @@ typedef struct camerad_ev_camera_removed {
 	uint32_t	camera_id;
 	uint32_t	reserved;
 } camerad_ev_camera_removed_t;
+
+typedef struct camerad_ev_camera_mode {
+	camerad_ev_header_t hdr;
+	uint32_t	camera_id;
+	uint32_t	running;	/* 0: off */
+	camerad_mode_t	mode;		/* what it runs, while running */
+} camerad_ev_camera_mode_t;
 
 typedef struct camerad_ev_stream_state {
 	camerad_ev_header_t hdr;
