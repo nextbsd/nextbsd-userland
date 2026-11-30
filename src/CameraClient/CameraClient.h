@@ -154,6 +154,16 @@ const camera_info_t *camera_at(camera_connection_t *, size_t index);
 const camera_info_t *camera_find(camera_connection_t *, uint32_t camera_id);
 
 /*
+ * Whether a camera runs now, for this program or any other, and in what
+ * mode: 1 with *mode filled in, 0 when it is off, -1 with errno ENOENT for
+ * no such camera. As of the last camera_dispatch() (or camera_connect()):
+ * a program that wants to share a running camera opens it in this mode.
+ * camerad from before this call never says, so the camera looks off.
+ */
+int	camera_running_mode(camera_connection_t *, uint32_t camera_id,
+	    camera_mode_t *mode);
+
+/*
  * Start a stream. Returns its id, or 0 with errno: ENOENT (no such camera),
  * EINVAL (the camera has no such mode), EBUSY (it runs in another mode for
  * someone else), EPERM (not allowed). Frames follow once a

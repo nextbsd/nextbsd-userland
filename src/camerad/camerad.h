@@ -136,6 +136,7 @@ void	client_send(struct client *, const void *ev, size_t size, int fd);
 void	client_send_camera(struct client *, const struct camera *);
 void	clients_camera_added(const struct camera *);
 void	clients_camera_removed(const struct camera *);
+void	clients_camera_mode(const struct camera *);
 void	stream_send_state(struct stream *, uint32_t state, int error);
 bool	client_backlogged(const struct client *);
 struct stream *stream_new(struct client *, struct camera *,

@@ -574,6 +574,7 @@ camera_start(struct camera *cam, const camerad_mode_t *mode)
 	    mode->width, mode->height,
 	    ctrl.dwFrameInterval ? 1e7 / ctrl.dwFrameInterval : 0.0,
 	    ctrl.dwMaxVideoFrameSize, ctrl.dwMaxPayloadTransferSize);
+	clients_camera_mode(cam);
 	return (0);
 }
 
@@ -598,6 +599,8 @@ camera_stop(struct camera *cam)
 	cam->running = false;
 	free(cam->run);
 	cam->run = NULL;
+	if (!cam->gone)
+		clients_camera_mode(cam);
 	cam_log("camera %u: off after %llu frames", cam->id,
 	    (unsigned long long)cam->frames_in);
 }

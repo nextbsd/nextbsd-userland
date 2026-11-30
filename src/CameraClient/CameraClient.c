@@ -41,6 +41,8 @@ struct camera_entry {
 	char		serial[64];
 	char		location[64];
 	camera_format_t	*formats;
+	bool		running;	/* for anyone, in run_mode */
+	camera_mode_t	run_mode;
 };
 
 struct stream {
@@ -470,6 +472,27 @@ handle_event(camera_connection_t *c, const camerad_ev_header_t *h,
 		out->camera_id = ev->camera_id;
 		return (1);
 	}
+	case CAMERAD_EV_CAMERA_MODE: {
+		const camerad_ev_camera_mode_t *ev = (const void *)h;
+		ssize_t i;
+
+		if (h->size < sizeof(*ev))
+			return (-1);
+		i = camera_index(c, ev->camera_id);
+		if (i >= 0) {
+			struct camera_entry *e = &c->cameras[i];
+
+			e->running = ev->running != 0;
+			memset(&e->run_mode, 0, sizeof(e->run_mode));
+			if (e->running) {
+				e->run_mode.format = ev->mode.format;
+				e->run_mode.width = ev->mode.width;
+				e->run_mode.height = ev->mode.height;
+				e->run_mode.interval = ev->mode.interval;
+			}
+		}
+		return (0);
+	}
 	case CAMERAD_EV_STREAM_STATE: {
 		const camerad_ev_stream_state_t *ev = (const void *)h;
 
@@ -748,6 +771,23 @@ camera_find(camera_connection_t *c, uint32_t camera_id)
 	ssize_t i = camera_index(c, camera_id);
 
 	return (i >= 0 ? &c->cameras[i].info : NULL);
+}
+
+int
+camera_running_mode(camera_connection_t *c, uint32_t camera_id,
+    camera_mode_t *mode)
+{
+	ssize_t i = camera_index(c, camera_id);
+
+	if (i < 0) {
+		errno = ENOENT;
+		return (-1);
+	}
+	if (!c->cameras[i].running)
+		return (0);
+	if (mode != NULL)
+		*mode = c->cameras[i].run_mode;
+	return (1);
 }
 
 uint32_t
