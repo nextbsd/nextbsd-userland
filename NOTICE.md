@@ -50,6 +50,8 @@ provenance; it does not relicense anything.
 | `accounts/adduser`, `passwd`, `rmuser` | NextBSD | BSD-2-Clause |
 | `accounts/pw/bsd` | freebsd/freebsd-src `usr.sbin/pw` (releng/15.0) | BSD-2-Clause *(per file header)* |
 | `accounts/chpass/bsd` | freebsd/freebsd-src `usr.bin/chpass` + `lib/libc/gen/pw_scan.[ch]` (releng/15.0) | BSD-4-Clause and BSD-3-Clause *(per file header)* |
+| `camerad`, `CameraClient` (+ libCameraClient, camerad-test) | NextBSD | BSD-2-Clause |
+| `libuvc` (compiled into camerad) | libuvc/libuvc (`v0.0.9`), unmodified; see `src/libuvc/VENDORED.md` | BSD-3-Clause (`src/libuvc/dist/LICENSE.txt`) |
 
 The two `accounts/*/bsd` directories are the exception to "Darwin sources": they
 are FreeBSD's own `pw` and `chpass`, vendored so that a system account is

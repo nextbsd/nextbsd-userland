@@ -986,6 +986,37 @@ $CROSS_CC --sysroot="$SYSROOT" \
 test -x "$DESTDIR/usr/sbin/bluetooth" || { echo "FAIL: /usr/sbin/bluetooth not built"; exit 1; }
 echo "==> bluetoothd + bluetooth built"
 
+# ---- camerad + libCameraClient + camerad-test (nextbsd/nextbsd#657) ---------
+# NextBSD's camera daemon. camerad follows IOUSBHostDevice through libIOKit
+# (built above), drives UVC cameras over base libusb with libuvc (vendored in
+# src/libuvc, compiled into camerad), and serves programs over Mach plus a
+# socket for the shared-memory frames. No MIG: the protocol is plain Mach
+# messages (src/CameraClient/CameraProtocol.h), as WindowServer's is.
+# libCameraClient goes first and into the sysroot, so camerad-test links it.
+comp "libCameraClient"
+mkdir -p "$DESTDIR/usr/include/CameraClient" "$DESTDIR/usr/libdata/pkgconfig"
+run_buildenv "make -C $SRC/CameraClient DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
+sync_sysroot
+test -f "$DESTDIR/usr/lib/system/libCameraClient.so.1" \
+    || { echo "FAIL: libCameraClient.so.1 not installed"; exit 1; }
+test -f "$DESTDIR/usr/include/CameraClient/CameraClient.h" \
+    || { echo "FAIL: CameraClient.h not installed"; exit 1; }
+test -f "$DESTDIR/usr/libdata/pkgconfig/CameraClient.pc" \
+    || { echo "FAIL: CameraClient.pc not installed"; exit 1; }
+needed_check "$DESTDIR/usr/lib/system/libCameraClient.so.1" "liblaunch"
+
+comp "camerad"
+run_buildenv "make -C $SRC/camerad DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
+test -x "$DESTDIR/usr/sbin/camerad" || { echo "FAIL: /usr/sbin/camerad not installed"; exit 1; }
+needed_check "$DESTDIR/usr/sbin/camerad" "libusb"
+needed_check "$DESTDIR/usr/sbin/camerad" "libIOKit"
+
+comp "camerad-test"
+run_buildenv "make -C $SRC/CameraClient/camerad-test DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
+test -x "$DESTDIR/usr/bin/camerad-test" || { echo "FAIL: /usr/bin/camerad-test not installed"; exit 1; }
+needed_check "$DESTDIR/usr/bin/camerad-test" "libCameraClient"
+echo "==> camerad + libCameraClient + camerad-test built"
+
 # ---- PowerManagement (pmconfigd) --------------------------------------------
 # Apple's power management daemon, PowerManagement-1846.120.8.0.1 vendored in
 # src/PowerManagement (see its VENDORED.md). Same shape as wland above:
