@@ -79,9 +79,13 @@
 #define	READY_FD	3
 #define	NG_HOOK		"hook"
 
-/* Where the patch RAM file is looked for, first match wins (nextbsd#764). */
+/* Where the patch RAM file is looked for, first match wins (nextbsd#764).
+ * BroadcomFMAC.kext (the Pi's Wi-Fi driver) ships the BCM4345C0.hcd that
+ * goes with its radio; the other two are for local overrides and USB
+ * adapters' firmware. */
 static const char *const fw_dirs[] = {
 	"/usr/share/firmware/bluetooth/brcm",
+	"/System/Library/Extensions/BroadcomFMAC.kext/Contents/Resources/firmware/brcm",
 	"/System/Library/Extensions/NgUbt.kext/Contents/Resources/firmware/brcm",
 	NULL
 };
