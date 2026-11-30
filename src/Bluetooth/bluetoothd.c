@@ -63,6 +63,7 @@
 #include "hci.h"
 #include "hid_host.h"
 #include "iokit_watch.h"
+#include "uart.h"
 #include "mach_service.h"
 #include "sdp_server.h"
 
@@ -421,6 +422,12 @@ main(int argc, char **argv)
 		xlog("no /dev/ioregistry; controllers cannot be seen");
 
 	/*
+	 * Controllers on a UART (the Pi 5 family's onboard radio): btuart
+	 * brings each up and its arrival is posted like a registry one.
+	 */
+	uart_transport_start();
+
+	/*
 	 * The SDP server (sdp_server.h) and the HID host's listeners
 	 * (hid_host.h). The controller bring-up starts them once it has
 	 * loaded the L2CAP sockets; this covers a daemon restart with the
@@ -573,6 +580,8 @@ main(int argc, char **argv)
 
 	/* Mixers first: none may outlive us and keep paging a headset. */
 	audio_shutdown();
+	/* The UART transports: their graphs go with them (uart.h). */
+	uart_transport_stop();
 
 	/*
 	 * Detach every engine and take the keys out of the store. The netgraph

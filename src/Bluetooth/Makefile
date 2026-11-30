@@ -20,6 +20,8 @@ SRCS=		bluetoothd.c mach_service.c bluetoothd_mig.c
 # iokit_watch.c: IOBluetoothHostController first-match / terminated, and
 # IOUSBHostDevice first-match for controllers that need firmware.
 SRCS+=		iokit_watch.c
+# uart.c: controllers on a UART, through the btuart helper (nextbsd#765).
+SRCS+=		uart.c
 # The controller lifecycle (#207): kexts and netgraph graph (ngstack.c), the
 # raw HCI socket (hci.c), bring-up and power (adapter.c), the discovery cache
 # (discovery.c) and the pairing prompts (pairing.c).

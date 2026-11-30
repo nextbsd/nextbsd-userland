@@ -79,4 +79,11 @@ int	iokit_watch_start(int wake_fd);
  */
 bool	iokit_watch_next(struct bt_iokit_event *ev);
 
+/*
+ * Queue an arrival or departure that did not come from the IORegistry and
+ * wake the main loop: a UART controller, whose netgraph node is a userland
+ * transport's (uart.c). Its entry_id must not collide with registry IDs.
+ */
+void	iokit_watch_post(const struct bt_iokit_event *ev);
+
 #endif /* _BLUETOOTHD_IOKIT_WATCH_H_ */
