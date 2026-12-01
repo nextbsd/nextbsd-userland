@@ -207,6 +207,27 @@ Nothing gives the device back: when it is unplugged
 .Xr devfs 4
 removes its nodes, and they come back owned by root when it is plugged in
 again.
+.It Cm SetSoundOutput
+chooses the output the system mixer plays
+.Pa /dev/dsp
+to: writes
+.Ql Output
+in
+.Pa /Local/Library/Preferences/org.nextbsd.audio.plist
+and posts
+.Ql org.nextbsd.audio.prefs ,
+and
+.Xr audiod 8
+moves the running mixer, so programs keep playing.
+The device is a
+.Pa /dev/sndstat
+description, with
+.Dq " #2"
+and so on for several alike; empty for the built-in device
+.Pq right Ql org.nextbsd.settings.sound .
+.It Cm SetSoundInput
+chooses the input in the same way
+.Pq Ql Input .
 .El
 .Pp
 The update operations run
@@ -238,6 +259,8 @@ Each right names a rule, or is one:
 .Bl -tag -width "authenticate-session-owner"
 .It Cm allow
 anyone in the console session
+.It Cm is-session-owner
+the console user, without a password
 .It Cm is-admin
 the console user is in group
 .Ql admin
@@ -276,6 +299,8 @@ the time server, as SetNetworkTime writes it
 the local accounts, as the account operations write them
 .It Pa /Local/Library/Preferences/org.nextbsd.loginwindow.plist
 the login settings, as SetAutoLogin and SetLoginWindowOptions write them
+.It Pa /Local/Library/Preferences/org.nextbsd.audio.plist
+the sound output and input, as SetSoundOutput and SetSoundInput write them
 .It Pa /Local/Library/Preferences/SystemConfiguration/preferences.plist
 the network services and the computer's name, as CommitNetworkPreferences
 and SetComputerName write them

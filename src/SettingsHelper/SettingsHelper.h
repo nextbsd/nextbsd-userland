@@ -165,6 +165,9 @@ int	sh_computer_name_set(const char *computer, const char *local);
 /* sh_locale.c: the system's language, login.conf's default class. */
 int	sh_locale_set(const char *locale);
 
+/* sh_sound.c */
+int	sh_sound_set(bool output, const char *name);
+
 /* sh_update.c: Update.app's jobs, SH_UPDATE_JOB_*. */
 struct sh_update_status {
 	int		job;

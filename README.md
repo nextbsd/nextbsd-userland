@@ -278,6 +278,18 @@ tail -f /var/log/camerad.log     # what it found, streams opening and ending
 ioreg -l -n ugen1.5              # the camera as IOKit sees it
 ```
 
+## Sound (audiod)
+
+**`audiod`** (`/usr/sbin/audiod`, launchd job `org.nextbsd.audiod`, nextbsd/nextbsd#781) is the system mixer. It runs base's `virtual_oss` behind `/dev/dsp`, playing to the output and recording from the input chosen in Sound.app, which can be different devices (HDMI out, a webcam's microphone in). Changing either moves the sound while programs keep playing. Full detail: `man audiod`.
+
+```sh
+cat /var/run/audiod.plist        # the output and input in use
+tail -f /var/log/audiod.log      # choices, fallbacks, mixer restarts
+```
+
+- **Choice:** `/Local/Library/Preferences/org.nextbsd.audio.plist` (`Output`, `Input`: `/dev/sndstat` descriptions, plus `#2`, `#3` for duplicates), written by SettingsHelper, which then posts `org.nextbsd.audio.prefs`.
+- **Fallback:** a chosen device that's unplugged gives way to the built-in one (the kernel's default when audiod started) until it returns.
+
 ## Manpages
 
 Every shipped binary and library that has a man page installs it into
@@ -317,6 +329,7 @@ above; `/System/Library` and `~/Library` paths are kept as-is.
 | Bluetooth | `man bluetoothd` (8) | Bluetooth daemon |
 | camerad | `man camerad` (8) | camera daemon |
 | camerad | `man camerad-test` (1) | list cameras and take frames through camerad |
+| audiod | `man audiod` (8) | system mixer |
 | swapd | `man swapd` (8) | swap file manager (NextBSD's dynamic_pager) |
 | libxml2 | `man xmllint` (1), `man xmlcatalog` (1) | XML parser / validator, catalog tool |
 | libxml2 | `man libxml` (3) | libxml2 library overview |

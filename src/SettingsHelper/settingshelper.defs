@@ -72,6 +72,7 @@ type sh_locale		= array[64] of char ctype: SHLocaleName;
 type sh_update_version	= array[64] of char ctype: SHUpdateVersion;
 type sh_update_text	= array[128] of char ctype: SHUpdateText;
 type sh_disk		= array[32] of char ctype: SHDiskName;
+type sh_sound_device	= array[256] of char ctype: SHSoundDevice;
 
 /*
  * 32000 sh_right_info — what `right` asks of this caller.
@@ -621,6 +622,36 @@ routine sh_usb_grant(
 	server			: mach_port_t;
 	bus			: int;
 	address			: int;
+	out status		: int;
+	ServerAuditToken audit	: audit_token_t
+);
+
+/*
+ * 32035 sh_set_sound_output — the output audiod plays /dev/dsp to
+ * (nextbsd/nextbsd#782): Output in /Local/Library/Preferences/
+ * org.nextbsd.audio.plist, then org.nextbsd.audio.prefs, and audiod moves
+ * the running mixer, so programs keep playing. `device` is a /dev/sndstat
+ * description, plus " #n" for the nth of several alike ("NVIDIA (0x00a6)
+ * (HDMI/DP 8ch) #2"); "" means the built-in device. Right:
+ * org.nextbsd.settings.sound (the console user, without a prompt, as on
+ * macOS).
+ */
+routine sh_set_sound_output(
+	server			: mach_port_t;
+	auth			: sh_auth_form;
+	device			: sh_sound_device;
+	out status		: int;
+	ServerAuditToken audit	: audit_token_t
+);
+
+/*
+ * 32036 sh_set_sound_input — the input audiod records /dev/dsp from:
+ * Input, as sh_set_sound_output does Output.
+ */
+routine sh_set_sound_input(
+	server			: mach_port_t;
+	auth			: sh_auth_form;
+	device			: sh_sound_device;
 	out status		: int;
 	ServerAuditToken audit	: audit_token_t
 );

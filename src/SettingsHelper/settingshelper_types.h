@@ -192,6 +192,14 @@ typedef char	SHLocalHostName[SH_LOCAL_NAME_MAX + 1];
 typedef char	SHLocaleName[SH_LOCALE_MAX + 1];
 
 /*
+ * sh_set_sound_output's and sh_set_sound_input's device: a /dev/sndstat
+ * description, plus " #n" for the nth of several alike, NUL-terminated;
+ * "" for the built-in device (audiod(8)).
+ */
+#define	SH_SOUND_DEVICE_MAX	255
+typedef char	SHSoundDevice[SH_SOUND_DEVICE_MAX + 1];
+
+/*
  * The Update operations (Update.app, nextbsd/nextbsd#661). A version is
  * a package version ("27.0.0.181"); the text is a short status line.
  * Both NUL-terminated.
