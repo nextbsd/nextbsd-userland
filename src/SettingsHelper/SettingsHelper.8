@@ -246,9 +246,8 @@ Every file in the staging folder must be the caller's, and only
 and
 .Pa Library/ Ns Brq Pa Libraries , Headers , Frameworks , Bundles , Tools , Documentation , ApplicationSupport , Services
 are written.
-An app bundle is replaced whole; links are kept only when relative and
-without
-.Dq .. .
+An app bundle is replaced whole; links are kept only when they stay
+inside the domain.
 .Pq right Ql org.nextbsd.settings.software .
 .It Cm SoftwareRemove
 removes an app bundle directly in

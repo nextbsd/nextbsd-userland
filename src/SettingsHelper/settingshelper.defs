@@ -665,8 +665,8 @@ routine sh_set_sound_input(
  * (or /Network), owned by root. Every file in the staging folder must be
  * the caller's; only Applications and Library/{Libraries, Headers,
  * Frameworks, Bundles, Tools, Documentation, ApplicationSupport,
- * Services} are written, an app bundle replaced whole; links only
- * relative, without "..". location: SH_SOFTWARE_LOCAL or
+ * Services} are written, an app bundle replaced whole; links only ones
+ * that stay inside the domain. location: SH_SOFTWARE_LOCAL or
  * SH_SOFTWARE_NETWORK. Right: org.nextbsd.settings.software (an
  * administrator).
  */

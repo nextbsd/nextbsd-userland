@@ -20,7 +20,8 @@
  *     directly in it) and Library/{Libraries, Headers, Frameworks,
  *     Bundles, Tools, Documentation, ApplicationSupport, Services}, never
  *     Preferences, LaunchDaemons or the like;
- *   - links are copied as links, and only relative ones without "..";
+ *   - links are copied as links, and only ones that stay inside the
+ *     domain (a framework's ../Frameworks/X.framework/Headers is fine);
  *   - the whole tree is checked first and nothing is written unless all
  *     of it passes; then files are written to a temporary name and renamed
  *     into place, an app bundle as a whole (the new one beside the old,
@@ -28,7 +29,8 @@
  *     every file again as it reads it.
  *
  * SoftwareRemove removes /Local/Applications/<App>.app (or /Network's): a
- * bundle directly in it, never a link. Libraries stay.
+ * bundle directly in it, never a link, and the links gnustep-make made to
+ * it in Library/Tools. Libraries stay.
  *
  * Right: org.nextbsd.settings.software (an administrator).
  */
@@ -108,20 +110,45 @@ plain_name(const char *name)
 	    strcmp(name, "..") != 0 && strchr(name, '/') == NULL);
 }
 
-/* A link the app may keep: relative, with no ".." component. */
+/*
+ * A link the app may keep: one that stays inside the domain. Framework
+ * installs link Library/Headers/TimeUI to ../Frameworks/TimeUI.framework/
+ * Headers, and may link absolutely to /Local/...; both are fine. The
+ * target is resolved by name from the link's folder (dir, the link's
+ * folder's path in the domain, "" at its top): ".." may not climb above
+ * the domain, and an absolute target must be in it ("/Local/...").
+ */
 static bool
-safe_link(const char *target)
+safe_link(const char *domain, const char *dir, const char *target)
 {
-	const char *p = target;
+	char path[2048];
+	const char *p;
+	size_t depth = 0, dl = strlen(domain);
 
-	if (target[0] == '\0' || target[0] == '/')
+	if (target[0] == '\0')
 		return (false);
-	while (*p != '\0') {
+	if (target[0] == '/') {
+		/* "/Local/..." with the rest checked as from the top */
+		if (strncmp(target + 1, domain, dl) != 0 ||
+		    (target[1 + dl] != '/' && target[1 + dl] != '\0'))
+			return (false);
+		target += 1 + dl;
+		while (*target == '/')
+			target++;
+		dir = "";
+	}
+	(void)snprintf(path, sizeof(path), "%s%s%s", dir, dir[0] ? "/" : "",
+	    target);
+	for (p = path; *p != '\0';) {
 		const char *slash = strchr(p, '/');
 		size_t n = slash != NULL ? (size_t)(slash - p) : strlen(p);
 
-		if (n == 2 && p[0] == '.' && p[1] == '.')
-			return (false);
+		if (n == 2 && p[0] == '.' && p[1] == '.') {
+			if (depth == 0)
+				return (false);
+			depth--;
+		} else if (n > 0 && !(n == 1 && p[0] == '.'))
+			depth++;
 		if (slash == NULL)
 			break;
 		p = slash + 1;
@@ -204,7 +231,8 @@ done:
 }
 
 static int
-copy_link(int sfd, int dfd, const char *name)
+copy_link(const char *domain, const char *dir, int sfd, int dfd,
+    const char *name)
 {
 	char target[1024], tmp[MAXNAMLEN + 16];
 	ssize_t n;
@@ -213,7 +241,7 @@ copy_link(int sfd, int dfd, const char *name)
 	if (n < 0)
 		return (-1);
 	target[n] = '\0';
-	if (!safe_link(target)) {
+	if (!safe_link(domain, dir, target)) {
 		errno = EPERM;
 		return (-1);
 	}
@@ -257,6 +285,7 @@ remove_at(int dfd, const char *name)
 struct walk {
 	uid_t	owner;		/* every source file's */
 	bool	check;		/* the first pass: look, write nothing */
+	const char *domain;	/* "Local" or "Network" */
 	int	errors;
 	char	what[256];	/* the first problem, for the log */
 };
@@ -332,7 +361,8 @@ copy_tree(struct walk *w, int sfd, int dfd, const char *rel, int depth)
 					problem(w, sub, strerror(errno));
 				else {
 					target[n] = '\0';
-					if (!safe_link(target))
+					if (!safe_link(w->domain, rel,
+					    target))
 						problem(w, sub,
 						    "a link out of the app");
 				}
@@ -401,7 +431,8 @@ copy_tree(struct walk *w, int sfd, int dfd, const char *rel, int depth)
 			if (copy_file(sfd, dfd, e->d_name, &st) != 0)
 				problem(w, sub, strerror(errno));
 		} else if (S_ISLNK(st.st_mode)) {
-			if (copy_link(sfd, dfd, e->d_name) != 0)
+			if (copy_link(w->domain, rel, sfd, dfd,
+			    e->d_name) != 0)
 				problem(w, sub, errno == EPERM ?
 				    "a link out of the app" : strerror(errno));
 		} else
@@ -447,6 +478,7 @@ sh_software_install(uid_t caller, const char *staging, int location)
 	}
 	memset(&w, 0, sizeof(w));
 	w.owner = caller;
+	w.domain = domain;
 	w.check = true;
 	copy_tree(&w, top, -1, "", 0);
 	if (w.errors == 0) {
@@ -461,6 +493,39 @@ sh_software_install(uid_t caller, const char *staging, int location)
 		return (SH_ERR_FAILED);
 	}
 	return (SH_OK);
+}
+
+/* gnustep-make links an app's executable into Library/Tools
+   ("../../Applications/AClock.app/AClock"): those links go with the app.
+   Only links, only ones into this bundle. */
+static void
+remove_tool_links(const char *domain, const char *bundle)
+{
+	char tools[64], prefix[MAXNAMLEN + 32], target[1024];
+	DIR *d;
+	struct dirent *e;
+	ssize_t n;
+	int fd;
+
+	(void)snprintf(tools, sizeof(tools), "/%s/Library/Tools", domain);
+	(void)snprintf(prefix, sizeof(prefix), "../../Applications/%s/", bundle);
+	fd = open(tools, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0 || (d = fdopendir(fd)) == NULL) {
+		if (fd >= 0)
+			(void)close(fd);
+		return;
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (!plain_name(e->d_name))
+			continue;
+		n = readlinkat(dirfd(d), e->d_name, target, sizeof(target) - 1);
+		if (n < 0)
+			continue;	/* not a link */
+		target[n] = '\0';
+		if (strncmp(target, prefix, strlen(prefix)) == 0)
+			(void)unlinkat(dirfd(d), e->d_name, 0);
+	}
+	(void)closedir(d);
 }
 
 int
@@ -487,5 +552,7 @@ sh_software_remove(const char *name, int location)
 	remove_at(dfd, name);
 	n = fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
 	(void)close(dfd);
+	if (!n)
+		remove_tool_links(domain, name);
 	return (n ? SH_ERR_FAILED : SH_OK);
 }
