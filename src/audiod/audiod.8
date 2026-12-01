@@ -60,6 +60,17 @@ reads the list again every two seconds.
 When the chosen output or input is not there (a USB interface unplugged),
 it uses the built-in device, the one the kernel chose as its default at
 boot, and goes back to the chosen one when it returns.
+With no output at all it plays to
+.Pa /dev/null
+(a webcam's microphone still records); with no device at all it runs no
+mixer, and
+.Pa /dev/dsp
+is the kernel's until one appears.
+A mixer that is running when the last device goes keeps
+.Pa /dev/dsp
+on
+.Pa /dev/null ,
+so programs that have it open carry on.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa /Local/Library/Preferences/org.nextbsd.audio.plist

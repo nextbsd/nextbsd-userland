@@ -421,13 +421,17 @@ resolve_and_apply(const char *why)
 	ndevs = scan_devices(devs, MAX_DEVICES);
 	o = pick(want_out, true);
 	i = pick(want_in, false);
-	if (o == NULL) {
-		if (mixer_pid > 0)
-			xlog("no output device left");
-		return;	/* nothing to play to; wait for one */
-	}
-	strlcpy(out, o->dsp, sizeof(out));
-	strlcpy(out_name, o->name, sizeof(out_name));
+	/*
+	 * No device at all (a VM without sound): no mixer, and /dev/dsp is
+	 * the kernel's, as without audiod; one appearing starts it. A mixer
+	 * that's running keeps /dev/dsp on /dev/null until one is back, so
+	 * programs that have it open carry on (silence). Only inputs (a
+	 * webcam, no speakers): the mixer plays to /dev/null.
+	 */
+	if (o == NULL && i == NULL && mixer_pid < 0)
+		return;
+	strlcpy(out, o != NULL ? o->dsp : "/dev/null", sizeof(out));
+	strlcpy(out_name, o != NULL ? o->name : "", sizeof(out_name));
 	strlcpy(in, i != NULL ? i->dsp : "/dev/null", sizeof(in));
 	strlcpy(in_name, i != NULL ? i->name : "", sizeof(in_name));
 	changed = strcmp(out, cur_out) != 0 || strcmp(in, cur_in) != 0 ||
@@ -437,11 +441,12 @@ resolve_and_apply(const char *why)
 		return;
 	if (changed)
 		xlog("%s: output %s (%s)%s, input %s (%s)%s", why, out,
-		    out_name, find_by_name(want_out, true) == o ? "" :
+		    out_name, o == NULL || find_by_name(want_out, true) == o ? "" :
 		    want_out[0] ? " [fallback]" : "", in, in_name,
 		    i != NULL && find_by_name(want_in, false) == i ? "" :
 		    want_in[0] ? " [fallback]" : "");
-	set_default_unit(o->unit);
+	if (o != NULL)
+		set_default_unit(o->unit);
 	if (mixer_pid > 0 && (strcmp(out, cur_out) != 0 ||
 	    strcmp(in, cur_in) != 0))
 		mixer_switch(out, in);
