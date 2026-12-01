@@ -73,6 +73,8 @@ type sh_update_version	= array[64] of char ctype: SHUpdateVersion;
 type sh_update_text	= array[128] of char ctype: SHUpdateText;
 type sh_disk		= array[32] of char ctype: SHDiskName;
 type sh_sound_device	= array[256] of char ctype: SHSoundDevice;
+type sh_software_path	= array[1024] of char ctype: SHSoftwarePath;
+type sh_software_name	= array[256] of char ctype: SHSoftwareName;
 
 /*
  * 32000 sh_right_info — what `right` asks of this caller.
@@ -652,6 +654,41 @@ routine sh_set_sound_input(
 	server			: mach_port_t;
 	auth			: sh_auth_form;
 	device			: sh_sound_device;
+	out status		: int;
+	ServerAuditToken audit	: audit_token_t
+);
+
+/*
+ * 32037 sh_software_install — Software.app's install for This computer or
+ * Network (nextbsd/apps-software#4): copy what `gmake install
+ * DESTDIR=staging` put in staging/Local (or staging/Network) into /Local
+ * (or /Network), owned by root. Every file in the staging folder must be
+ * the caller's; only Applications and Library/{Libraries, Headers,
+ * Frameworks, Bundles, Tools, Documentation, ApplicationSupport,
+ * Services} are written, an app bundle replaced whole; links only
+ * relative, without "..". location: SH_SOFTWARE_LOCAL or
+ * SH_SOFTWARE_NETWORK. Right: org.nextbsd.settings.software (an
+ * administrator).
+ */
+routine sh_software_install(
+	server			: mach_port_t;
+	auth			: sh_auth_form;
+	staging			: sh_software_path;
+	location		: int;
+	out status		: int;
+	ServerAuditToken audit	: audit_token_t
+);
+
+/*
+ * 32038 sh_software_remove — remove the app bundle `name` ("Chess.app")
+ * from /Local/Applications or /Network/Applications: directly in it, never
+ * a link. Its libraries stay. Right: org.nextbsd.settings.software.
+ */
+routine sh_software_remove(
+	server			: mach_port_t;
+	auth			: sh_auth_form;
+	name			: sh_software_name;
+	location		: int;
 	out status		: int;
 	ServerAuditToken audit	: audit_token_t
 );

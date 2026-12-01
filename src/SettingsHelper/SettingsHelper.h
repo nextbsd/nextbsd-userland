@@ -168,6 +168,11 @@ int	sh_locale_set(const char *locale);
 /* sh_sound.c */
 int	sh_sound_set(bool output, const char *name);
 
+/* ---- Software.app's apps for /Local and /Network (sh_software.c) ------- */
+
+int	sh_software_install(uid_t caller, const char *staging, int location);
+int	sh_software_remove(const char *name, int location);
+
 /* sh_update.c: Update.app's jobs, SH_UPDATE_JOB_*. */
 struct sh_update_status {
 	int		job;
