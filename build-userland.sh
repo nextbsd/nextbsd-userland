@@ -1028,6 +1028,17 @@ test -x "$DESTDIR/usr/bin/camerad-test" || { echo "FAIL: /usr/bin/camerad-test n
 needed_check "$DESTDIR/usr/bin/camerad-test" "libCameraClient"
 echo "==> camerad + libCameraClient + camerad-test built"
 
+# ---- audiod (nextbsd/nextbsd#781) -------------------------------------------
+# NextBSD's system mixer: base's virtual_oss behind /dev/dsp, playing to the
+# output and recording from the input chosen in Sound.app, switched live.
+# Plain C on CoreFoundation (the preferences), notify and libdispatch.
+comp "audiod"
+run_buildenv "make -C $SRC/audiod DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
+test -x "$DESTDIR/usr/sbin/audiod" || { echo "FAIL: /usr/sbin/audiod not installed"; exit 1; }
+needed_check "$DESTDIR/usr/sbin/audiod" "libCoreFoundation"
+needed_check "$DESTDIR/usr/sbin/audiod" "libnotify"
+echo "==> audiod built"
+
 # ---- PowerManagement (pmconfigd) --------------------------------------------
 # Apple's power management daemon, PowerManagement-1846.120.8.0.1 vendored in
 # src/PowerManagement (see its VENDORED.md). Same shape as wland above:

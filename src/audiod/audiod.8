@@ -1,0 +1,98 @@
+.\" audiod(8) — NextBSD system mixer.
+.\"
+.\" NextBSD-original: audiod is NextBSD's own (its macOS counterpart,
+.\" coreaudiod, is closed and undocumented).
+.\"
+.Dd November 30, 2026
+.Dt AUDIOD 8
+.Os NextBSD
+.Sh NAME
+.Nm audiod
+.Nd system mixer
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+runs the system mixer behind
+.Pa /dev/dsp .
+Programs that open the default sound device play to the output and
+record from the input chosen in Sound.app, and these may be different
+devices: an HDMI display's speakers out and a webcam's microphone in.
+Changing either moves the sound while programs keep playing; they never
+reopen anything.
+.Nm
+is started by
+.Xr launchd 8
+as
+.Ql org.nextbsd.audiod .
+.Pp
+The mixer is
+.Xr virtual_oss 8
+from the base system, run as
+.Bd -literal -offset indent
+virtual_oss -S -C 2 -c 2 -r 48000 -b 16 -s 8ms \e
+    -P output -R input -d dsp -t dsp.ctl
+.Ed
+.Pp
+It takes
+.Pa /dev/dsp
+from the kernel while it runs
+.Pq Va hw.snd.basename_clone
+and resamples every device to 48 kHz stereo.
+A change of output or input goes to the running mixer through its control
+device,
+.Pa /dev/dsp.ctl
+.Pq Xr virtual_oss_cmd 8 .
+.Va hw.snd.default_unit
+follows the output, so
+.Pa /dev/mixer
+is the output's mixer.
+.Pp
+Devices are named by their
+.Pa /dev/sndstat
+description, with
+.Dq " #2" ,
+.Dq " #3"
+added when several share one (a graphics card's HDMI and DisplayPort
+outputs), because their pcm numbers change as USB devices come and go.
+.Nm
+reads the list again every two seconds.
+When the chosen output or input is not there (a USB interface unplugged),
+it uses the built-in device, the one the kernel chose as its default at
+boot, and goes back to the chosen one when it returns.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /Local/Library/Preferences/org.nextbsd.audio.plist
+The chosen devices:
+.Ql Output
+and
+.Ql Input ,
+device names as above.
+SettingsHelper writes it and posts
+.Ql org.nextbsd.audio.prefs
+.Pq Xr notify 3 .
+.It Pa /var/run/audiod.plist
+The devices in use:
+.Ql Output ,
+.Ql OutputDevice ,
+.Ql Input ,
+.Ql InputDevice .
+Rewritten after every change, then
+.Ql org.nextbsd.audio.route
+is posted.
+.It Pa /var/run/audiod.builtin
+The kernel's default unit at boot, the built-in device.
+.Nm
+moves
+.Va hw.snd.default_unit
+to the output, so its first start of a boot records it here for later
+ones.
+.It Pa /var/log/audiod.log
+The log.
+.El
+.Sh SEE ALSO
+.Xr notify 3 ,
+.Xr sound 4 ,
+.Xr launchd 8 ,
+.Xr virtual_oss 8 ,
+.Xr virtual_oss_cmd 8

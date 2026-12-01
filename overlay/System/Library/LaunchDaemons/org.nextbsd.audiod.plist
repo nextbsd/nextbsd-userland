@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  org.nextbsd.audiod.plist
+
+  audiod, NextBSD's system mixer (nextbsd/nextbsd#781). It runs base's
+  virtual_oss behind /dev/dsp, playing to the output and recording from
+  the input chosen in Sound.app (/Local/Library/Preferences/
+  org.nextbsd.audio.plist), which may be different devices, and switches
+  them while programs keep playing. macOS's coreaudiod does this job; the
+  label is ours (org.nextbsd.*), as with camerad and wland.
+
+  RunAtLoad + KeepAlive: it starts at boot, so /dev/dsp is the mixer
+  before any program opens it, and launchd restarts it if it dies.
+
+  The log goes to /var/log/audiod.log.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.nextbsd.audiod</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/sbin/audiod</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/var/log/audiod.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/audiod.log</string>
+</dict>
+</plist>
