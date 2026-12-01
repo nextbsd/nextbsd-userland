@@ -21,6 +21,7 @@
 #define	RIGHT_PRINTERS	"org.nextbsd.settings.printers"
 #define	RIGHT_NETWORK	"org.nextbsd.settings.network"
 #define	RIGHT_LOCALE	"org.nextbsd.settings.locale"
+#define	RIGHT_SOUND	"org.nextbsd.settings.sound"
 #define	RIGHT_UPDATE	"org.nextbsd.settings.update"
 #define	RIGHT_UPDATE_CHECK "org.nextbsd.settings.update.check"
 #define	RIGHT_INSTALLER	"org.nextbsd.installer"
@@ -476,6 +477,46 @@ _sh_set_system_locale(mach_port_t server, SHAuthForm auth,
 	sh_log("pid %d: SetSystemLocale \"%s\": %d", (int)caller.pid, locale,
 	    *status);
 	return (KERN_SUCCESS);
+}
+
+static kern_return_t
+sound_set(bool output, SHSoundDevice device_in, int *status,
+    audit_token_t audit)
+{
+	const char *what = output ? "SetSoundOutput" : "SetSoundInput";
+	struct sh_caller caller;
+	SHSoundDevice device;
+
+	WIRE_STR(device, device_in);
+	CALLER(audit, &caller);
+	*status = sh_rights_check(&caller, RIGHT_SOUND, true, NULL);
+	if (*status != SH_OK) {
+		sh_log("pid %d: %s refused (%d)", (int)caller.pid, what,
+		    *status);
+		return (KERN_SUCCESS);
+	}
+	*status = sh_sound_set(output, device);
+	sh_log("pid %d: %s \"%s\": %d", (int)caller.pid, what, device,
+	    *status);
+	return (KERN_SUCCESS);
+}
+
+kern_return_t
+_sh_set_sound_output(mach_port_t server, SHAuthForm auth,
+    SHSoundDevice device, int *status, audit_token_t audit)
+{
+	(void)server;
+	(void)auth;
+	return (sound_set(true, device, status, audit));
+}
+
+kern_return_t
+_sh_set_sound_input(mach_port_t server, SHAuthForm auth,
+    SHSoundDevice device, int *status, audit_token_t audit)
+{
+	(void)server;
+	(void)auth;
+	return (sound_set(false, device, status, audit));
 }
 
 /* The Update operations' common start: may this caller use `right`? */

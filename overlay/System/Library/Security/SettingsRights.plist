@@ -112,6 +112,15 @@
             <key>comment</key>
             <string>Update.app: checking for a NextBSD update, downloading it into pkg's cache, and stopping those (UpdateCheck, UpdateDownload, UpdateCancel). Nothing is installed with it.</string>
         </dict>
+        <key>org.nextbsd.settings.sound</key>
+        <dict>
+            <key>class</key>
+            <string>rule</string>
+            <key>rule</key>
+            <string>is-session-owner</string>
+            <key>comment</key>
+            <string>Sound.app: the output and input audiod plays to and records from (SetSoundOutput, SetSoundInput). The console user, without a password, as on macOS. Volume and mute need no right.</string>
+        </dict>
         <key>org.nextbsd.installer</key>
         <dict>
             <key>class</key>
@@ -169,6 +178,15 @@
             <string>admin</string>
             <key>timeout</key>
             <integer>0</integer>
+        </dict>
+        <key>is-session-owner</key>
+        <dict>
+            <key>class</key>
+            <string>user</string>
+            <key>session-owner</key>
+            <true/>
+            <key>authenticate-user</key>
+            <false/>
         </dict>
         <key>authenticate-session-owner</key>
         <dict>
