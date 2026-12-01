@@ -200,6 +200,21 @@ typedef char	SHLocaleName[SH_LOCALE_MAX + 1];
 typedef char	SHSoundDevice[SH_SOUND_DEVICE_MAX + 1];
 
 /*
+ * sh_software_install's staging folder (an absolute path) and
+ * sh_software_remove's app ("Chess.app"), NUL-terminated; their location
+ * is SH_SOFTWARE_LOCAL (/Local) or SH_SOFTWARE_NETWORK (/Network), as
+ * Software.app numbers them.
+ */
+#define	SH_SOFTWARE_PATH_MAX	1023
+typedef char	SHSoftwarePath[SH_SOFTWARE_PATH_MAX + 1];
+#define	SH_SOFTWARE_NAME_MAX	255
+typedef char	SHSoftwareName[SH_SOFTWARE_NAME_MAX + 1];
+enum {
+	SH_SOFTWARE_LOCAL = 1,
+	SH_SOFTWARE_NETWORK = 2
+};
+
+/*
  * The Update operations (Update.app, nextbsd/nextbsd#661). A version is
  * a package version ("27.0.0.181"); the text is a short status line.
  * Both NUL-terminated.

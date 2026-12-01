@@ -121,6 +121,15 @@
             <key>comment</key>
             <string>Sound.app: the output and input audiod plays to and records from (SetSoundOutput, SetSoundInput). The console user, without a password, as on macOS. Volume and mute need no right.</string>
         </dict>
+        <key>org.nextbsd.settings.software</key>
+        <dict>
+            <key>class</key>
+            <string>rule</string>
+            <key>rule</key>
+            <string>authenticate-admin</string>
+            <key>comment</key>
+            <string>Software.app: installing an app for This computer or Network, and removing one from there (SoftwareInstall, SoftwareRemove; nextbsd/apps-software#4).</string>
+        </dict>
         <key>org.nextbsd.installer</key>
         <dict>
             <key>class</key>

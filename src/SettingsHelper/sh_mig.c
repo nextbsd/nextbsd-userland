@@ -22,6 +22,7 @@
 #define	RIGHT_NETWORK	"org.nextbsd.settings.network"
 #define	RIGHT_LOCALE	"org.nextbsd.settings.locale"
 #define	RIGHT_SOUND	"org.nextbsd.settings.sound"
+#define	RIGHT_SOFTWARE	"org.nextbsd.settings.software"
 #define	RIGHT_UPDATE	"org.nextbsd.settings.update"
 #define	RIGHT_UPDATE_CHECK "org.nextbsd.settings.update.check"
 #define	RIGHT_INSTALLER	"org.nextbsd.installer"
@@ -517,6 +518,52 @@ _sh_set_sound_input(mach_port_t server, SHAuthForm auth,
 	(void)server;
 	(void)auth;
 	return (sound_set(false, device, status, audit));
+}
+
+kern_return_t
+_sh_software_install(mach_port_t server, SHAuthForm auth,
+    SHSoftwarePath staging_in, int location, int *status, audit_token_t audit)
+{
+	struct sh_caller caller;
+	SHSoftwarePath staging;
+
+	(void)server;
+	(void)auth;
+	WIRE_STR(staging, staging_in);
+	CALLER(audit, &caller);
+	*status = sh_rights_check(&caller, RIGHT_SOFTWARE, true, NULL);
+	if (*status != SH_OK) {
+		sh_log("pid %d: SoftwareInstall refused (%d)", (int)caller.pid,
+		    *status);
+		return (KERN_SUCCESS);
+	}
+	*status = sh_software_install(caller.euid, staging, location);
+	sh_log("pid %d: SoftwareInstall \"%s\" into %d: %d", (int)caller.pid,
+	    staging, location, *status);
+	return (KERN_SUCCESS);
+}
+
+kern_return_t
+_sh_software_remove(mach_port_t server, SHAuthForm auth,
+    SHSoftwareName name_in, int location, int *status, audit_token_t audit)
+{
+	struct sh_caller caller;
+	SHSoftwareName name;
+
+	(void)server;
+	(void)auth;
+	WIRE_STR(name, name_in);
+	CALLER(audit, &caller);
+	*status = sh_rights_check(&caller, RIGHT_SOFTWARE, true, NULL);
+	if (*status != SH_OK) {
+		sh_log("pid %d: SoftwareRemove refused (%d)", (int)caller.pid,
+		    *status);
+		return (KERN_SUCCESS);
+	}
+	*status = sh_software_remove(name, location);
+	sh_log("pid %d: SoftwareRemove \"%s\" from %d: %d", (int)caller.pid,
+	    name, location, *status);
+	return (KERN_SUCCESS);
 }
 
 /* The Update operations' common start: may this caller use `right`? */

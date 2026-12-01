@@ -228,6 +228,33 @@ and so on for several alike; empty for the built-in device
 .It Cm SetSoundInput
 chooses the input in the same way
 .Pq Ql Input .
+.It Cm SoftwareInstall
+installs an app that Software built for This computer or Network: it
+copies what
+.Ql gmake install DESTDIR= Ns Ar staging
+put in
+.Ar staging Ns Pa /Local
+(or
+.Pa /Network )
+into
+.Pa /Local
+(or
+.Pa /Network ) ,
+owned by root.
+Every file in the staging folder must be the caller's, and only
+.Pa Applications
+and
+.Pa Library/ Ns Brq Pa Libraries , Headers , Frameworks , Bundles , Tools , Documentation , ApplicationSupport , Services
+are written.
+An app bundle is replaced whole; links are kept only when they stay
+inside the domain.
+.Pq right Ql org.nextbsd.settings.software .
+.It Cm SoftwareRemove
+removes an app bundle directly in
+.Pa /Local/Applications
+or
+.Pa /Network/Applications ,
+never a link; its libraries stay.
 .El
 .Pp
 The update operations run
