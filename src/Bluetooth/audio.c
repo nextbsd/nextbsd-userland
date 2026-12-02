@@ -447,11 +447,17 @@ clone_get(void)
 	return (v);
 }
 
-/* Does any mixer own /dev/dsp? */
+/*
+ * Does any mixer own /dev/dsp? audiod's does while audiod runs: it plays to
+ * a headset's /dev/dsp.btN and switches to it itself (nextbsd/nextbsd#784).
+ */
 static bool
 default_taken(void)
 {
 	int i;
+
+	if (access(SYSTEM_MIXER_CTL, F_OK) == 0)
+		return (true);
 
 	for (i = 0; i < DEV_MAX; i++) {
 		if (g_devs[i].used && g_devs[i].mixer != NULL &&
@@ -588,6 +594,8 @@ mixer_start(struct adev *d)
 	argv[n++] = __DECONST(char *, "/dev/null");
 	argv[n++] = __DECONST(char *, "-P");
 	argv[n++] = bt;
+	argv[n++] = __DECONST(char *, "-a");
+	argv[n++] = __DECONST(char *, "i," AUDIO_MIC_BOOST);
 	argv[n++] = __DECONST(char *, "-d");
 	argv[n++] = dsp;
 	if (d->default_out) {
@@ -809,8 +817,16 @@ link_ev(void *arg)
 	case EV_BOND:
 		hfp_bond_updated(&e->peer);
 		d = dev_find(&e->peer);
-		if (d != NULL)
+		if (d != NULL) {
+			/*
+			 * A first pairing saves the bond's profiles (SDP)
+			 * after the link came up: hands-free, skipped then
+			 * because the bond had no HFP yet, may be wanted now.
+			 */
+			if (d->link)
+				hfp_link_up(&e->peer);
 			consider(d);
+		}
 		break;
 	case EV_ADAPTER_DOWN:
 		for (i = 0; i < DEV_MAX; i++) {
@@ -1057,9 +1073,20 @@ static void
 retarget_io(void *arg)
 {
 	struct retarget *r = arg;
-	int fd;
+	int fd, i;
 
-	fd = open(r->ctl, O_RDWR | O_CLOEXEC);
+	/*
+	 * A mixer that was just started (restarted under a call: HFP points
+	 * it at the bridge at once) creates its control device a moment
+	 * later: wait up to two seconds for it, or the switch is lost and
+	 * the earpiece stays silent while the route says HFP.
+	 */
+	for (i = 0; i < 20; i++) {
+		fd = open(r->ctl, O_RDWR | O_CLOEXEC);
+		if (fd >= 0 || errno != ENOENT)
+			break;
+		(void)usleep(100000);
+	}
 	if (fd < 0)
 		xlog("%s: %s: %s", r->addr, r->ctl, strerror(errno));
 	else {
@@ -1105,8 +1132,9 @@ route_q(void *arg)
 	(void)snprintf(r->ctl, sizeof(r->ctl), "/dev/dsp.bt%d.ctl", d->slot);
 	(void)strlcpy(r->addr, d->addr, sizeof(r->addr));
 	if (c->route == AUDIO_ROUTE_A2DP)
+		/* The alias mixer_start() wrote: the address is too long. */
 		(void)snprintf(r->opts, sizeof(r->opts),
-		    "-R /dev/null -P /dev/bluetooth/%s", d->addr);
+		    "-R /dev/null -P /dev/bluetooth/nbbt%d", d->slot);
 	else if (c->dev[0] != '\0')
 		/* The hands-free bridge: the mic in, the earpiece out. */
 		(void)snprintf(r->opts, sizeof(r->opts), "-R %s -P %s",

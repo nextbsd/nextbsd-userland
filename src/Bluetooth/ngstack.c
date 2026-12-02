@@ -189,11 +189,29 @@ ngstack_build(const char *node, bool *adopted)
 	}
 
 	if (ng_exists(cs, hci)) {
-		/* bluetoothd restarted; the graph outlived it. */
-		*adopted = true;
+		/*
+		 * bluetoothd restarted; the graph outlived it. Only if it is
+		 * still this controller's: a controller that went and came
+		 * back (a USB reset, resume) is a new ubt node with nothing
+		 * on its hook, and the old hci node, left behind, answers
+		 * nothing (bring-up: "Reset timed out"). Rebuild then.
+		 */
+		(void)snprintf(path, sizeof(path), "%s:%s", node, UBT_HOOK);
+		if (ng_msg(cs, path, NGM_NODEINFO, NULL, 0) == 0) {
+			*adopted = true;
+			(void)close(cs);
+			xlog("%s: adopting the existing graph (%s)", node, hci);
+			return (0);
+		}
+		xlog("%s: %s is left from an earlier %s; rebuilding", node,
+		    hci, node);
 		(void)close(cs);
-		xlog("%s: adopting the existing graph (%s)", node, hci);
-		return (0);
+		ngstack_teardown(node);
+		if (NgMkSockNode(NULL, &cs, NULL) < 0) {
+			xlog("%s: no netgraph control socket: %s", node,
+			    strerror(errno));
+			return (-1);
+		}
 	}
 
 	/* HCI. */

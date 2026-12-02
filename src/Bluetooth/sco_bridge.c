@@ -18,6 +18,7 @@
  * wide-band speech pass bands.
  */
 #include "sco_bridge.h"
+#include "hci.h"
 #include "msbc.h"
 #include "sbc_decode.h"
 
@@ -48,6 +49,12 @@
 #define	RX_MAX_FRAMES	(SCO_BRIDGE_RATE * RX_MAX_MS / 1000)
 #define	TX_MAX_MS	200
 #define	TX_MAX		(16000 * TX_MAX_MS / 1000)
+/*
+ * The earpiece's cushion before the link takes from it. virtual_oss keeps
+ * what SNDCTL_DSP_GETODELAY reports between one and three of its blocks
+ * (16 to 48 ms): it writes a block twice when the delay is 0 and skips one
+ * at three, so the cushion stays inside that.
+ */
 #define	TX_PRIME_MS	24
 #define	STALL_MS	40	/* no packet this long: give silence */
 #define	SILENCE_MS	8	/* pace of the silence with no link */
@@ -85,6 +92,8 @@ struct bridge {
 	int			low_rate;	/* 8000 or 16000 */
 	int16_t			rx[RX_MAX_FRAMES * SCO_BRIDGE_CHANNELS];
 	int			rx_head, rx_count;	/* in frames */
+	unsigned long		rx_packets;	/* since the link started */
+	uint64_t		rx_last_ms;	/* bt_now_ms() of the last packet */
 	int16_t			tx[TX_MAX];
 	int			tx_head, tx_count;
 	bool			tx_primed;
@@ -253,16 +262,20 @@ tx_pop(struct bridge *b, int16_t *out, int n)
 
 	if (!b->tx_primed && b->tx_count >= prime)
 		b->tx_primed = true;
-	if (!b->tx_primed || b->tx_count < n) {
-		b->tx_primed = false;
+	if (!b->tx_primed) {
 		(void)memset(out, 0, (size_t)n * sizeof(*out));
 		return;
 	}
-	for (i = 0; i < n; i++) {
+	/* Short: send what there is, then silence; empty: prime again. */
+	for (i = 0; i < n && b->tx_count > 0; i++) {
 		out[i] = b->tx[b->tx_head];
 		b->tx_head = (b->tx_head + 1) % TX_MAX;
+		b->tx_count--;
 	}
-	b->tx_count -= n;
+	if (i < n) {
+		(void)memset(out + i, 0, (size_t)(n - i) * sizeof(*out));
+		b->tx_primed = false;
+	}
 }
 
 /* ---- the SCO thread ----------------------------------------------------- */
@@ -275,12 +288,15 @@ rx_samples(struct bridge *b, const int16_t *pcm, int n)
 	int i, p;
 
 	(void)pthread_mutex_lock(&b->mtx);
+	b->rx_packets++;
+	b->rx_last_ms = bt_now_ms();
 	for (i = 0; i < n; i++) {
 		rs_up(&b->up, (float)pcm[i], out);
 		for (p = 0; p < b->up.l; p++)
 			rx_push(b, clip16(out[p]));
 	}
 	(void)pthread_cond_broadcast(&b->cv);
+	cuse_poll_wakeup();
 	(void)pthread_mutex_unlock(&b->mtx);
 }
 
@@ -380,6 +396,7 @@ reap(struct bridge *b)
 	b->tx_count = 0;
 	b->tx_primed = false;
 	(void)pthread_cond_broadcast(&b->cv);
+	cuse_poll_wakeup();
 	(void)pthread_mutex_unlock(&b->mtx);
 }
 
@@ -413,10 +430,15 @@ pump(void *arg)
 		pfd.fd = b->fd;
 		pfd.events = POLLIN;
 		pfd.revents = 0;
-		r = poll(&pfd, 1, 200);
+		r = poll(&pfd, 1, STALL_MS);
 		if (r < 0 && errno != EINTR)
 			break;
-		if (r <= 0)
+		if (r == 0) {
+			/* Nothing came: a poller may take silence now. */
+			cuse_poll_wakeup();
+			continue;
+		}
+		if (r < 0)
 			continue;
 		n = read(b->fd, in, sizeof(in));
 		if (n < 0 && (errno == EAGAIN || errno == EINTR))
@@ -437,6 +459,19 @@ pump(void *arg)
 }
 
 /* ---- the device (cuse workers) ------------------------------------------ */
+
+/*
+ * A live link that has sent nothing for STALL_MS (being set up, or an mSBC
+ * link a controller carries nothing on): reads give silence, as with no
+ * link, so the mixer is never left waiting. A mixer that polls and sees
+ * nothing for two seconds reopens its devices, and the mixer recording
+ * from its /dev/dsp.btN (audiod's) waits on it meanwhile. mtx held.
+ */
+static bool
+rx_stalled(const struct bridge *b)
+{
+	return (b->rx_count == 0 && bt_now_ms() - b->rx_last_ms >= STALL_MS);
+}
 
 static int
 dev_open(struct cuse_dev *cdev, int fflags)
@@ -477,7 +512,8 @@ dev_read(struct cuse_dev *cdev, int fflags, void *peer, int len)
 			frames = want;
 		(void)memset(buf, 0, (size_t)frames * 4);
 	} else {
-		if (b->rx_count == 0 && (fflags & CUSE_FFLAG_NONBLOCK) != 0) {
+		if (b->rx_count == 0 && (fflags & CUSE_FFLAG_NONBLOCK) != 0 &&
+		    !rx_stalled(b)) {
 			(void)pthread_mutex_unlock(&b->mtx);
 			return (CUSE_ERR_WOULDBLOCK);
 		}
@@ -585,7 +621,19 @@ dev_ioctl(struct cuse_dev *cdev, int fflags, unsigned long cmd, void *peer)
 		(void)pthread_mutex_unlock(&b->mtx);
 		break;
 	case SNDCTL_DSP_GETODELAY:
-		data.val = 0;
+		/*
+		 * What the earpiece has still to play, in the mixer's bytes.
+		 * virtual_oss repeats a block when this is 0 (it takes that
+		 * for an empty buffer): answering 0 always doubled every
+		 * block, half of it was then dropped, and speech sounded
+		 * robotic (nextbsd/nextbsd#784). With no link, writes are
+		 * dropped: one block, so the mixer writes one at a time.
+		 */
+		(void)pthread_mutex_lock(&b->mtx);
+		data.val = b->active ? b->tx_count *
+		    (SCO_BRIDGE_RATE / b->low_rate) * SCO_BRIDGE_CHANNELS * 2 :
+		    SCO_BRIDGE_RATE * 4 * 16 / 1000;
+		(void)pthread_mutex_unlock(&b->mtx);
 		break;
 	case SNDCTL_DSP_GETISPACE:
 	case SNDCTL_DSP_GETOSPACE:
@@ -610,7 +658,7 @@ dev_poll(struct cuse_dev *cdev, int fflags, int events)
 
 	(void)pthread_mutex_lock(&b->mtx);
 	if ((events & CUSE_POLL_READ) != 0 && (fflags & CUSE_FFLAG_READ) != 0 &&
-	    (!b->active || b->rx_count > 0))
+	    (!b->active || b->rx_count > 0 || rx_stalled(b)))
 		ret |= CUSE_POLL_READ;
 	(void)pthread_mutex_unlock(&b->mtx);
 	if ((events & CUSE_POLL_WRITE) != 0 && (fflags & CUSE_FFLAG_WRITE) != 0)
@@ -751,6 +799,8 @@ sco_bridge_start(int slot, int fd, sco_codec_t codec, dispatch_queue_t q,
 	b->low_rate = codec == SCO_CODEC_MSBC ? 16000 : 8000;
 	rs_init(&b->down, b->low_rate);
 	b->rx_head = b->rx_count = 0;
+	b->rx_packets = 0;
+	b->rx_last_ms = bt_now_ms();
 	b->tx_head = b->tx_count = 0;
 	b->tx_primed = false;
 	b->active = true;
@@ -789,4 +839,19 @@ sco_bridge_active(int slot)
 {
 	return (slot >= 0 && slot < SCO_BRIDGE_MAX && g_br[slot] != NULL &&
 	    g_br[slot]->running);
+}
+
+unsigned long
+sco_bridge_rx_packets(int slot)
+{
+	struct bridge *b;
+	unsigned long n;
+
+	if (slot < 0 || slot >= SCO_BRIDGE_MAX || g_br[slot] == NULL)
+		return (0);
+	b = g_br[slot];
+	(void)pthread_mutex_lock(&b->mtx);
+	n = b->active ? b->rx_packets : 0;
+	(void)pthread_mutex_unlock(&b->mtx);
+	return (n);
 }

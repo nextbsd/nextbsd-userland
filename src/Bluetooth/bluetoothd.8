@@ -30,7 +30,8 @@ The options are as follows:
 .Bl -tag -width indent
 .It Fl d
 Also log debug-level lines, such as why a USB device was not handed to the
-firmware loader.
+firmware loader, and every AT command and reply on a headset's hands-free
+channel.
 .El
 .Pp
 .Nm
@@ -448,7 +449,11 @@ Inquiry scan at power-up; default off.
 .It Ql AutoConnect
 Reconnect paired devices at power-up; default on.
 .It Ql AutoSwitchAudio
-A headset that connects takes
+A headset that connects becomes the output:
+.Xr audiod 8
+switches to it while it runs (bluetoothd then leaves
+.Pa /dev/dsp
+to audiod's mixer), else the headset takes
 .Pa /dev/dsp ;
 default on.
 .It Ql A2DPSink

@@ -59,6 +59,15 @@
 #include "engine.h"
 
 #define	AUDIO_MIXER		"/usr/sbin/virtual_oss"
+/*
+ * What the mixer's clients record from a headset's microphone, in 6 dB
+ * steps (virtual_oss -a i,N): headsets send speech about 35 dB under full
+ * scale (Beats Studio Pro), so +12 dB. Only HFP records; Sound's input
+ * volume lowers it from there.
+ */
+#define	AUDIO_MIC_BOOST		"2"
+/* audiod's mixer (src/audiod): while it is there, /dev/dsp is audiod's. */
+#define	SYSTEM_MIXER_CTL	"/dev/dsp.ctl"
 #define	AUDIO_START_DELAY_MS	1500	/* after ACL up: let encryption finish */
 #define	AUDIO_STOP_GRACE_MS	3000
 #define	AUDIO_RESTART_MIN_MS	2000

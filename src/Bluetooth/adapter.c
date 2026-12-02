@@ -267,6 +267,33 @@ init_failed(struct bt_adapter *a, const char *why)
 	a->dirty = true;
 }
 
+/*
+ * Links an earlier bluetoothd left in ng_hci (it was restarted; the graph
+ * is adopted): this one has no connection, profiles or keys for them, and
+ * a headset still linked doesn't answer the page that reconnects it, so it
+ * stayed away until it was switched off and on. Close them; the reconnect
+ * (CONN_AUTO_FIRST_MS later) finds the device free (nextbsd/nextbsd#784).
+ */
+static void
+drop_stale_links(struct bt_adapter *a)
+{
+	uint16_t h[NG_HCI_MAX_CON_NUM];
+	int i, n;
+
+	n = hci_acl_handles(a->hci_fd, h, NG_HCI_MAX_CON_NUM);
+	for (i = 0; i < n; i++) {
+		ng_hci_discon_cp cp;
+
+		cp.con_handle = htole16(h[i]);
+		cp.reason = HCI_ERR_REMOTE_USER_TERMINATED;
+		(void)hci_send_cmd(a->hci_fd, HCI_OPCODE(OGF_LC,
+		    NG_HCI_OCF_DISCON), &cp, sizeof(cp));
+	}
+	if (n > 0)
+		xlog("%s: closed %d link(s) an earlier bluetoothd left", a->node,
+		    n);
+}
+
 static void
 init_finish(struct bt_adapter *a)
 {
@@ -278,6 +305,7 @@ init_finish(struct bt_adapter *a)
 		xlog("%s: NGM_HCI_NODE_INIT: %s", a->node, strerror(errno));
 	a->state = a->powered ? bt_adapter_powered_on_e :
 	    bt_adapter_powered_off_e;
+	drop_stale_links(a);
 	attach_engines(a);
 	a->dirty = true;
 	if (a->powered)
