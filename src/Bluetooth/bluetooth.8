@@ -261,9 +261,12 @@ shows when the microphone is on.
 .It Cm audio Ar device Cm a2dp
 Close the microphone and go back to stereo (A2DP).
 .It Cm audio Cm autoswitch Cm on | off
-Whether a headset that connects takes
-.Pa /dev/dsp
-(on by default).
+Whether a headset that connects becomes the output (on by default):
+.Xr audiod 8
+switches its mixer to the headset, or, without
+.Xr audiod 8 ,
+the headset takes
+.Pa /dev/dsp .
 Applies to the next headset that connects.
 .It Cm audio Cm sink Cm on | off
 Be a Bluetooth speaker, so a phone can play through this machine (off by

@@ -27,7 +27,19 @@
  *   devices    /dev/sndstat, read again every two seconds: kernel devices
  *              (pcmN) and userspace ones (dsp.btN, a Bluetooth headset's
  *              mixer). Our own /dev/dsp is left out.
- *   mixer      /usr/sbin/virtual_oss -S -C 2 -c 2 -r 48000 -b 16 -s 8ms
+ *   headsets   bluetoothd runs a mixer per headset and publishes it in
+ *              State:/Bluetooth/Device/<addr>/Audio (Node "dsp.btN",
+ *              HandsFree); the device's Name names it. With bluetoothd's
+ *              AutoSwitchAudio (State:/Bluetooth, on unless turned off) a
+ *              headset that connects becomes the output until it goes or
+ *              a preference changes; then the chosen output is back.
+ *              bluetoothd leaves /dev/dsp to audiod while audiod runs.
+ *   mic        a headset with hands-free is an input too. Its microphone
+ *              works only over HFP, which also turns its playback into
+ *              call audio, so audiod asks for HFP (bluetooth(8) audio
+ *              <addr> hfp) only while the headset is the input, and for
+ *              A2DP again when it no longer is (nextbsd/nextbsd#784).
+ *   mixer      /usr/sbin/virtual_oss -S -C 2 -c 2 -r 48000 -b 16 -s 16ms
  *                -P <output> -R <input> -d dsp -t dsp.ctl
  *              -d dsp takes /dev/dsp (virtual_oss turns
  *              hw.snd.basename_clone off, and on again as it exits).
@@ -58,6 +70,7 @@
 #include <unistd.h>
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <SystemConfiguration/SystemConfiguration.h>
 #include <dispatch/dispatch.h>
 #include <notify.h>
 
@@ -97,6 +110,24 @@ static dispatch_source_t mixer_src;
 static int		restart_ms = RESTART_MIN_MS;
 static bool		stopping;
 
+/* Bluetooth headsets (bluetoothd's mixers) */
+#define	MAX_HEADSETS	8
+struct headset {
+	char	node[32];	/* "dsp.bt0" */
+	char	name[160];	/* "Joseph's Beats Studio Pro" */
+	char	addr[24];	/* "F8:73:DF:DF:1F:E9" */
+	bool	handsfree;	/* hands-free is up: it can record */
+	bool	hfp;		/* its audio is on HFP now */
+};
+static struct headset	heads[MAX_HEADSETS];
+static int		nheads;
+static bool		autoswitch = true;
+static char		seen_bt[MAX_HEADSETS][32];	/* last scan's dsp.btN */
+static int		nseen_bt;
+static char		auto_node[32];	/* the headset we switched to */
+static char		hfp_node[32];	/* the headset we put on HFP */
+static char		hfp_addr[24];
+
 static void	resolve_and_apply(const char *why);
 static int	builtin_unit(void);
 
@@ -114,6 +145,124 @@ xlog(const char *fmt, ...)
 	va_end(ap);
 	fputc('\n', stderr);
 	fflush(stderr);
+}
+
+/* ---- Bluetooth headsets (bluetoothd's dynamic store) ---- */
+
+static bool
+cf_cstr(CFTypeRef v, char *buf, size_t len)
+{
+	return (v != NULL && CFGetTypeID(v) == CFStringGetTypeID() &&
+	    CFStringGetCString(v, buf, (CFIndex)len, kCFStringEncodingUTF8));
+}
+
+static bool
+cf_true(CFTypeRef v)
+{
+	return (v != NULL && CFGetTypeID(v) == CFBooleanGetTypeID() &&
+	    CFBooleanGetValue(v));
+}
+
+/*
+ * Each headset bluetoothd plays to: its mixer node, the device's name and
+ * whether it has a microphone now. And AutoSwitchAudio. No bluetoothd: no
+ * headsets.
+ */
+static void
+read_headsets(void)
+{
+	static SCDynamicStoreRef store;
+	CFArrayRef pats = NULL;
+	CFDictionaryRef all = NULL, bt;
+	CFStringRef pat[2];
+	CFIndex i, n;
+	const void **keys = NULL, **vals = NULL;
+
+	nheads = 0;
+	if (store == NULL)
+		store = SCDynamicStoreCreate(NULL, CFSTR("audiod"), NULL, NULL);
+	if (store == NULL)
+		return;
+	pat[0] = CFSTR("State:/Bluetooth/Device/[^/]+/Audio");
+	pat[1] = CFSTR("State:/Bluetooth/Device/[^/]+");
+	pats = CFArrayCreate(NULL, (const void **)pat, 2,
+	    &kCFTypeArrayCallBacks);
+	if (pats == NULL)
+		return;
+	all = SCDynamicStoreCopyMultiple(store, NULL, pats);
+	CFRelease(pats);
+	bt = SCDynamicStoreCopyValue(store, CFSTR("State:/Bluetooth"));
+	autoswitch = true;
+	if (bt != NULL && CFGetTypeID(bt) == CFDictionaryGetTypeID()) {
+		CFTypeRef v = CFDictionaryGetValue(bt,
+		    CFSTR("AutoSwitchAudio"));
+
+		if (v != NULL && CFGetTypeID(v) == CFBooleanGetTypeID())
+			autoswitch = CFBooleanGetValue(v);
+	}
+	if (bt != NULL)
+		CFRelease(bt);
+	if (all == NULL)
+		return;
+	n = CFDictionaryGetCount(all);
+	keys = calloc((size_t)n + 1, sizeof(*keys));
+	vals = calloc((size_t)n + 1, sizeof(*vals));
+	if (keys == NULL || vals == NULL)
+		goto out;
+	CFDictionaryGetKeysAndValues(all, keys, vals);
+	for (i = 0; i < n && nheads < MAX_HEADSETS; i++) {
+		struct headset *h = &heads[nheads];
+		CFDictionaryRef a = vals[i], dev;
+		CFStringRef dkey;
+		char key[256], role[16];
+		size_t kl;
+
+		if (!cf_cstr(keys[i], key, sizeof(key)) ||
+		    (kl = strlen(key)) < 6 || strcmp(key + kl - 6, "/Audio") != 0 ||
+		    CFGetTypeID(a) != CFDictionaryGetTypeID())
+			continue;
+		if (!cf_true(CFDictionaryGetValue(a, CFSTR("Active"))) ||
+		    !cf_cstr(CFDictionaryGetValue(a, CFSTR("Role")), role,
+		    sizeof(role)) || strcmp(role, "Source") != 0 ||
+		    !cf_cstr(CFDictionaryGetValue(a, CFSTR("Node")), h->node,
+		    sizeof(h->node)) || strncmp(h->node, "dsp.bt", 6) != 0)
+			continue;
+		h->handsfree = cf_true(CFDictionaryGetValue(a,
+		    CFSTR("HandsFree")));
+		h->hfp = cf_cstr(CFDictionaryGetValue(a, CFSTR("Route")), role,
+		    sizeof(role)) && strcmp(role, "HFP") == 0;
+		h->name[0] = h->addr[0] = '\0';
+		key[kl - 6] = '\0';
+		dkey = CFStringCreateWithCString(NULL, key,
+		    kCFStringEncodingUTF8);
+		dev = dkey != NULL ? CFDictionaryGetValue(all, dkey) : NULL;
+		if (dkey != NULL)
+			CFRelease(dkey);
+		if (dev != NULL && CFGetTypeID(dev) == CFDictionaryGetTypeID()) {
+			(void)cf_cstr(CFDictionaryGetValue(dev, CFSTR("Name")),
+			    h->name, sizeof(h->name));
+			(void)cf_cstr(CFDictionaryGetValue(dev,
+			    CFSTR("Address")), h->addr, sizeof(h->addr));
+		}
+		if (h->name[0] == '\0')
+			strlcpy(h->name, "Bluetooth Headphones", sizeof(h->name));
+		nheads++;
+	}
+out:
+	free(keys);
+	free(vals);
+	CFRelease(all);
+}
+
+static const struct headset *
+headset_for(const char *node)
+{
+	int i;
+
+	for (i = 0; i < nheads; i++)
+		if (strcmp(heads[i].node, node) == 0)
+			return (&heads[i]);
+	return (NULL);
 }
 
 /* ---- devices (/dev/sndstat) ---- */
@@ -155,6 +304,21 @@ scan_devices(struct device *out, int max)
 		} else {
 			d->play = mode != NULL && strstr(mode, "play") != NULL;
 			d->record = mode != NULL && strstr(mode, "rec") != NULL;
+		}
+		if (strncmp(d->ident, "dsp.bt", 6) == 0) {
+			/*
+			 * A headset's mixer says "virtual_oss device" and
+			 * (play/rec) whatever it carries: name it and say
+			 * what it does from bluetoothd. One bluetoothd isn't
+			 * publishing (stopping) is left out.
+			 */
+			const struct headset *h = headset_for(d->ident);
+
+			if (h == NULL)
+				continue;
+			strlcpy(d->desc, h->name, sizeof(d->desc));
+			d->play = true;
+			d->record = h->handsfree && h->addr[0] != '\0';
 		}
 		if (strncmp(d->ident, "pcm", 3) == 0) {
 			d->unit = atoi(d->ident + 3);
@@ -370,7 +534,13 @@ static void
 mixer_start(void)
 {
 	char *argv[] = { MIXER, "-S", "-C", "2", "-c", "2", "-r", "48000",
-	    "-b", "16", "-s", "8ms", "-P", cur_out, "-R", cur_in,
+	    /*
+	     * 16 ms blocks, as a headset's mixer (bluetoothd, -s 768): a
+	     * virtual_oss device refuses a client whose buffer is shorter
+	     * than its own block, so with 8 ms audiod couldn't record from
+	     * a headset's /dev/dsp.btN.
+	     */
+	    "-b", "16", "-s", "16ms", "-P", cur_out, "-R", cur_in,
 	    "-d", "dsp", "-t", "dsp.ctl", NULL };
 
 	if (posix_spawn(&mixer_pid, MIXER, NULL, NULL, argv, environ) != 0) {
@@ -407,6 +577,95 @@ mixer_switch(const char *out, const char *in)
 		kill(mixer_pid, SIGTERM);	/* mixer_exited restarts it */
 }
 
+/* ---- headsets: switching to one, and its microphone ---- */
+
+/*
+ * A headset that wasn't there at the last scan, with AutoSwitchAudio on,
+ * becomes the output; one we switched to that has gone is forgotten.
+ */
+static void
+note_headsets(void)
+{
+	char now[MAX_HEADSETS][32];
+	int i, j, n = 0;
+	bool found = false;
+
+	for (i = 0; i < ndevs && n < MAX_HEADSETS; i++) {
+		if (strncmp(devs[i].ident, "dsp.bt", 6) != 0)
+			continue;
+		strlcpy(now[n++], devs[i].ident, sizeof(now[0]));
+		if (strcmp(devs[i].ident, auto_node) == 0)
+			found = true;
+		for (j = 0; j < nseen_bt; j++)
+			if (strcmp(seen_bt[j], devs[i].ident) == 0)
+				break;
+		if (j == nseen_bt && autoswitch) {
+			xlog("%s (%s) connected: switching to it",
+			    devs[i].name, devs[i].ident);
+			strlcpy(auto_node, devs[i].ident, sizeof(auto_node));
+			found = true;
+		}
+	}
+	if (auto_node[0] != '\0' && !found) {
+		xlog("%s went away", auto_node);
+		auto_node[0] = '\0';
+	}
+	memcpy(seen_bt, now, sizeof(now));
+	nseen_bt = n;
+}
+
+static const struct device *
+find_by_ident(const char *ident)
+{
+	int i;
+
+	for (i = 0; i < ndevs; i++)
+		if (strcmp(devs[i].ident, ident) == 0)
+			return (&devs[i]);
+	return (NULL);
+}
+
+static void
+bt_route(const char *addr, const char *route)
+{
+	char *argv[] = { "/usr/sbin/bluetooth", "audio", (char *)addr,
+	    (char *)route, NULL };
+
+	if (run_wait(argv) != 0)
+		xlog("bluetooth audio %s %s failed", addr, route);
+}
+
+/*
+ * The headset's microphone works over HFP only: ask for it while the
+ * headset is the input, and give A2DP back when it no longer is.
+ */
+static void
+headset_mic(const struct device *in)
+{
+	const struct headset *h;
+	bool want = in != NULL && strncmp(in->ident, "dsp.bt", 6) == 0;
+
+	if (hfp_node[0] != '\0' && (!want || strcmp(in->ident,
+	    hfp_node) != 0)) {
+		if ((h = headset_for(hfp_node)) != NULL && h->hfp) {
+			xlog("%s is no longer the input: back to A2DP",
+			    hfp_node);
+			bt_route(hfp_addr, "a2dp");
+		}
+		hfp_node[0] = hfp_addr[0] = '\0';
+	}
+	if (want && hfp_node[0] == '\0' &&
+	    (h = headset_for(in->ident)) != NULL) {
+		strlcpy(hfp_node, h->node, sizeof(hfp_node));
+		strlcpy(hfp_addr, h->addr, sizeof(hfp_addr));
+		if (!h->hfp) {
+			xlog("%s is the input: opening its microphone (HFP)",
+			    h->node);
+			bt_route(h->addr, "hfp");
+		}
+	}
+}
+
 /*
  * Work out the output and input (the chosen ones if they're there) and
  * make the mixer use them.
@@ -418,9 +677,14 @@ resolve_and_apply(const char *why)
 	char out[64], in[64], out_name[176], in_name[176];
 	bool changed;
 
+	read_headsets();
 	ndevs = scan_devices(devs, MAX_DEVICES);
-	o = pick(want_out, true);
+	note_headsets();
+	o = auto_node[0] != '\0' ? find_by_ident(auto_node) : NULL;
+	if (o == NULL)
+		o = pick(want_out, true);
 	i = pick(want_in, false);
+	headset_mic(i);
 	/*
 	 * No device at all (a VM without sound): no mixer, and /dev/dsp is
 	 * the kernel's, as without audiod; one appearing starts it. A mixer
@@ -442,6 +706,7 @@ resolve_and_apply(const char *why)
 	if (changed)
 		xlog("%s: output %s (%s)%s, input %s (%s)%s", why, out,
 		    out_name, o == NULL || find_by_name(want_out, true) == o ? "" :
+		    auto_node[0] != '\0' ? " [headset]" :
 		    want_out[0] ? " [fallback]" : "", in, in_name,
 		    i != NULL && find_by_name(want_in, false) == i ? "" :
 		    want_in[0] ? " [fallback]" : "");
@@ -497,10 +762,22 @@ builtin_unit(void)
 static void
 on_term(void)
 {
+	int i;
+
 	stopping = true;
 	if (mixer_pid > 0) {
 		kill(mixer_pid, SIGTERM);	/* gives /dev/dsp back */
-		waitpid(mixer_pid, NULL, 0);
+		/*
+		 * A mixer retrying a device that hangs (a headset's going
+		 * away) can sit out SIGTERM: two seconds, then SIGKILL.
+		 */
+		for (i = 0; i < 20 && waitpid(mixer_pid, NULL, WNOHANG) == 0;
+		    i++)
+			usleep(100000);
+		if (i == 20) {
+			kill(mixer_pid, SIGKILL);
+			waitpid(mixer_pid, NULL, 0);
+		}
 	}
 	unlink(STATE_PATH);
 	exit(0);
@@ -522,8 +799,13 @@ main(void)
 
 	notify_register_dispatch(PREFS_NOTIFY, &token,
 	    dispatch_get_main_queue(), ^(int t) {
+		char was[sizeof(want_out)];
+
 		(void)t;
+		strlcpy(was, want_out, sizeof(was));
 		read_prefs();
+		if (strcmp(was, want_out) != 0)
+			auto_node[0] = '\0';	/* an output was chosen */
 		resolve_and_apply("preferences");
 	});
 	scan = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,

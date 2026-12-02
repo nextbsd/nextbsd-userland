@@ -253,6 +253,8 @@ send_line(struct hfp_sess *s, const char *fmt, ...)
 	va_end(ap);
 	if (n < 0)
 		return;
+	if (bluetoothd_debug)	/* the AT exchange, with -d */
+		xlog("%s: > %s", s->addr, buf + 2);
 	n += 2;
 	if (n > (int)sizeof(buf) - 2)
 		n = (int)sizeof(buf) - 2;
@@ -317,6 +319,9 @@ at_command(struct hfp_sess *s, char *line)
 	char *arg, *p;
 	int v[16], n, i;
 	bool listed;
+
+	if (bluetoothd_debug)	/* the AT exchange, with -d */
+		xlog("%s: < %s", s->addr, line);
 
 	for (p = line; *p != '\0' && *p != '=' && *p != '?'; p++)
 		*p = (char)toupper((unsigned char)*p);
@@ -679,6 +684,31 @@ log_info(struct hfp_sess *s, int fd, const char *set)
 		xlog("%s: SCO link with %s", s->addr, set);
 }
 
+/*
+ * An mSBC link that has carried nothing HFP_MSBC_CHECK_MS after it came up:
+ * some USB controllers (Intel 8087:0033 on ng_ubt) set the link up and then
+ * deliver no packets on it, where CVSD works. Use CVSD for the session, as
+ * for an mSBC link the controller refuses.
+ */
+static void
+msbc_check(void *arg)
+{
+	struct tick *t = arg;
+	struct hfp_sess *s = find(&t->peer);
+
+	if (s != NULL && s->sco_up && s->sco_gen == t->gen &&
+	    s->codec == SCO_CODEC_MSBC &&
+	    sco_bridge_rx_packets(s->slot) == 0) {
+		xlog("%s: the mSBC audio link carries nothing; CVSD instead",
+		    s->addr);
+		s->msbc_failed = true;
+		s->sco_up = false;
+		sco_bridge_stop(s->slot);
+		codec_select(s);
+	}
+	free(t);
+}
+
 /* Carry SCO socket `fd` (connected) to the mixer. */
 static void
 sco_adopt(struct hfp_sess *s, int fd, const char *set)
@@ -692,6 +722,8 @@ sco_adopt(struct hfp_sess *s, int fd, const char *set)
 	s->sco_up = true;
 	xlog("%s: microphone live (%s) through %s", s->addr,
 	    codec_name(s->codec), s->dev);
+	if (s->codec == SCO_CODEC_MSBC)
+		tick_after(s, s->sco_gen, HFP_MSBC_CHECK_MS, msbc_check);
 	publish(s);
 }
 

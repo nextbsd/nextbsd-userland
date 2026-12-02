@@ -32,10 +32,11 @@ LDFLAGS+=	-L/usr/lib/system	# a native build on NextBSD
 LDFLAGS+=	-Wl,-rpath,/usr/lib/system
 
 #   -lCoreFoundation  reading org.nextbsd.audio.plist
+#   -lSystemConfiguration  bluetoothd's headsets (State:/Bluetooth)
 #   -lnotify          org.nextbsd.audio.prefs in, org.nextbsd.audio.route out
 #   -lsystem_dispatch, -l:libsystem_blocks.so  the main queue (not
 #                     -ldispatch / -lBlocksRuntime, see WLAN's Makefile, #378)
-LDADD+=		-lCoreFoundation -lnotify
+LDADD+=		-lSystemConfiguration -lCoreFoundation -lnotify
 LDADD+=		-lsystem_dispatch -l:libsystem_blocks.so
 
 BINDIR=		/usr/sbin

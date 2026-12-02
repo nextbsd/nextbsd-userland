@@ -73,5 +73,11 @@ void	sco_bridge_stop(int slot);
 
 /* Is `slot` carrying a link? */
 bool	sco_bridge_active(int slot);
+/*
+ * Packets the headset has sent on `slot`'s link since it started (0 with
+ * no link). hfp.c checks an mSBC link with it: some USB controllers set up
+ * an mSBC link and then carry nothing on it.
+ */
+unsigned long	sco_bridge_rx_packets(int slot);
 
 #endif /* _BLUETOOTHD_SCO_BRIDGE_H_ */

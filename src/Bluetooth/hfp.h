@@ -62,6 +62,7 @@
 #define	HFP_CONNECT_WAIT_MS	3000	/* the headset's turn to open the SLC */
 #define	HFP_CONNECT_MS		20000
 #define	HFP_CODEC_WAIT_MS	3000	/* for AT+BCS after +BCS */
+#define	HFP_MSBC_CHECK_MS	1500	/* an mSBC link must carry by then */
 
 /* Class of Device service bits: Audio (21) and Telephony (22). */
 #define	HFP_COD_SERVICES	0x00600000

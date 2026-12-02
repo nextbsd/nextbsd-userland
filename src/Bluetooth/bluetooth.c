@@ -18,7 +18,7 @@
  *   bluetooth audio <device> volume <0-127>
  *   bluetooth audio <device> hfp [cvsd]     open its microphone (hands-free)
  *   bluetooth audio <device> a2dp           close it: back to stereo
- *   bluetooth audio autoswitch on|off       a headset takes /dev/dsp
+ *   bluetooth audio autoswitch on|off       switch to a headset that connects
  *   bluetooth audio sink on|off             be a Bluetooth speaker
  *   bluetooth info [node]                   controller version, buffers, links
  *   bluetooth hci [-n node] ogf ocf [byte ...]   one raw HCI command (root)
@@ -1426,7 +1426,7 @@ print_audio(mach_port_t svc, bool header)
 	}
 	if (header)
 		(void)printf("\n");
-	(void)printf("audio:         headset takes /dev/dsp %s, "
+	(void)printf("audio:         switch to a headset that connects %s, "
 	    "speaker (A2DP sink) %s\n", autosw ? "on" : "off",
 	    sink ? "on" : "off");
 	if (bt_audio_count(svc, &count, &st) != KERN_SUCCESS ||
