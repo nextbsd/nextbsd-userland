@@ -30,15 +30,16 @@ static const struct {
 	{ "jail",	cmd_jail },
 	{ "crashdumps",	cmd_crashdumps },
 	{ "log",	cmd_log },
+	{ "job",	cmd_job },
 	{ NULL,		NULL }
 };
 
 static void
 usage(void)
 {
-	fputs("usage: serveradmin <command> [arguments] [--json]\n"
+	fputs("usage: serveradmin <command> [arguments] [--json] [--progress]\n"
 	    "commands: status pair update users quota directory pool disk\n"
-	    "          jailbase jail crashdumps log\n"
+	    "          jailbase jail crashdumps log job\n"
 	    "See serveradmin(8).\n", stderr);
 	exit(2);
 }
@@ -50,9 +51,12 @@ main(int argc, char **argv)
 
 	if (argc < 2)
 		usage();
-	/* --json is accepted anywhere and always on: every answer is JSON. */
+	/* --json is accepted anywhere and always on: every answer is JSON.
+	 * --progress, anywhere too, streams progress lines before it. */
 	for (int i = 1; i < argc; i++)
-		if (strcmp(argv[i], "--json") != 0)
+		if (strcmp(argv[i], "--progress") == 0)
+			sa_progress = true;
+		else if (strcmp(argv[i], "--json") != 0)
 			argv[++n] = argv[i];
 	argv[n + 1] = NULL;
 	argc = n + 1;

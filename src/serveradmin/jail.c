@@ -19,7 +19,7 @@
  * resolve other .local names. bridge0 carries an IPv6 link-local address
  * so this computer and its jails find each other over mDNS too.
  *
- *   jailbase status | setup | upgrade | revert
+ *   jailbase status | check | setup | upgrade | revert | remove
  *   jail list | create NAME | start NAME|--all | stop NAME | restart NAME
  *   jail delete NAME | security NAME raw_sockets|sysvipc on|off
  *   jail name-check NAME | send NAME | receive NAME | console-check NAME
@@ -129,6 +129,44 @@ write_file(const char *path, const char *text, mode_t mode)
 	}
 }
 
+/*
+ * Where pkg.FreeBSD.org sends requests for the base repository, as
+ * "https://host". pkg.FreeBSD.org answers every file with a redirect to a
+ * CDN, and pkg 2.8 then opens two new connections per package: a base
+ * setup took 65-106 s fetching what one connection to the CDN fetches in
+ * about 16 s (nextbsd-userland#712). Asked once per run; "" if it can't be
+ * found, and then pkg goes the usual way.
+ */
+static const char *
+base_cdn(int minor)
+{
+	static char host[256];
+	static bool asked;
+	char abi[64], osver[16], url[256];
+	struct sa_out o;
+	const char *p, *a[] = { "/usr/bin/fetch", "-v", "-T", "15", "-o",
+	    "/dev/null", url, NULL };
+
+	if (asked)
+		return (host);
+	asked = true;
+	freebsd_abi(abi, sizeof(abi), osver, sizeof(osver));
+	snprintf(url, sizeof(url),
+	    "https://pkg.FreeBSD.org/%s/base_release_%d/meta.conf", abi, minor);
+	if (sa_run(a, &o) && (p = strstr(o.err, " redirect to https://")) != NULL) {
+		size_t n;
+		p += strlen(" redirect to ");
+		n = (size_t)(strchr(p + 8, '/') != NULL ?
+		    strchr(p + 8, '/') - p : 0);
+		if (n > 8 && n < sizeof(host)) {
+			memcpy(host, p, n);
+			host[n] = '\0';
+		}
+	}
+	sa_out_free(&o);
+	return (host);
+}
+
 /* The repository files for pkg -R: FreeBSD's pkgbase for the base, and
  * FreeBSD's packages for what goes into a jail's /usr/local. */
 static void
@@ -136,11 +174,23 @@ write_repos(void)
 {
 	char t[1024];
 	int minor = 0;
-	const char *dot = strchr(sa_freebsd_release(), '.');
+	const char *dot = strchr(sa_freebsd_release(), '.'), *cdn;
 
 	if (dot != NULL)
 		minor = atoi(dot + 1);
 	(void)mkdir(REPOS, 0755);
+	if ((cdn = base_cdn(minor))[0] != '\0')
+		snprintf(t, sizeof(t),
+		    "# Written by serveradmin(8): FreeBSD's base system for jails,\n"
+		    "# from the host pkg.FreeBSD.org redirects to (one connection).\n"
+		    "FreeBSD-base: {\n"
+		    "  url: \"%s/${ABI}/base_release_%d\",\n"
+		    "  mirror_type: \"none\",\n"
+		    "  signature_type: \"fingerprints\",\n"
+		    "  fingerprints: \"/usr/share/keys/pkgbase-%d\",\n"
+		    "  enabled: yes\n"
+		    "}\n", cdn, minor, atoi(sa_freebsd_release()));
+	else
 	snprintf(t, sizeof(t),
 	    "# Written by serveradmin(8): FreeBSD's base system for jails.\n"
 	    "FreeBSD-base: {\n"
@@ -186,7 +236,7 @@ jail_pkg(const char *root, const char *const extra[], char **err)
 	for (int i = 0; extra[i] != NULL && k < 30; i++)
 		a[k++] = extra[i];
 	a[k] = NULL;
-	ok_ = sa_run(a, &o);
+	ok_ = sa_run_pkg(a, &o);
 	if (!ok_ && err != NULL) {
 		*err = strdup(o.err[0] != '\0' ? o.err : o.out);
 	}
@@ -948,6 +998,8 @@ cmd_jailbase(int argc, char **argv)
 			    "it has no connected Ethernet");
 		if (base_version() != NULL)
 			sa_fail("exists", "the base system is already set up");
+		sa_job_begin();
+		sa_step("prepare", 1, 4, "Prepare storage");
 		if (!ds_exists(ds_jails)) {
 			const char *a[] = { ZFS, "create", "-o", "mountpoint=" JAILS_MNT,
 			    "-o", "compression=lz4", ds_jails, NULL };
@@ -979,6 +1031,8 @@ cmd_jailbase(int argc, char **argv)
 			sa_must("cp keys", a);
 		}
 		write_repos();
+		sa_step("download", 2, 4, "Download packages");
+		sa_step_at_install("install", 3, 4, "Install packages");
 		{
 			const char *ex[] = { "install", "-y", "-r", "FreeBSD-base",
 			    "FreeBSD-set-base-jail", NULL };
@@ -986,6 +1040,7 @@ cmd_jailbase(int argc, char **argv)
 				sa_fail("failed", "installing FreeBSD's base system: %s",
 				    err != NULL ? err : "pkg failed");
 		}
+		sa_step("network", 4, 4, "Network and start at boot");
 		bridge_up();
 		{
 			const char *a[] = { LAUNCHCTL, "load", "-w", JAILS_JOB, NULL };
@@ -1010,6 +1065,8 @@ cmd_jailbase(int argc, char **argv)
 		snprintf(snap, sizeof(snap), "%s@before-upgrade", ds_base);
 		n = jail_names(&c);
 		was = calloc((size_t)c + 1, sizeof(*was));
+		sa_job_begin();
+		sa_step("stop", 1, 4, "Stop jails");
 		/* Each jail restarts once, one at a time, around the change. */
 		for (int i = 0; i < c; i++)
 			if ((was[i] = jail_running(n[i], NULL)))
@@ -1021,9 +1078,11 @@ cmd_jailbase(int argc, char **argv)
 			struct sa_out o;
 
 			write_repos();
+			sa_step("snapshot", 2, 4, "Snapshot the base system");
 			(void)sa_run(d, &o);
 			sa_out_free(&o);
 			sa_must("zfs snapshot", s);
+			sa_step("upgrade", 3, 4, "Upgrade the base system");
 			if (!jail_pkg(BASE_MNT, ex, &err)) {
 				for (int i = 0; i < c; i++)
 					if (was[i])
@@ -1035,6 +1094,7 @@ cmd_jailbase(int argc, char **argv)
 			const char *r[] = { ZFS, "rollback", "-r", snap, NULL };
 			sa_must("zfs rollback", r);
 		}
+		sa_step("start", 4, 4, "Start jails");
 		for (int i = 0; i < c; i++) {
 			char rel[64];
 			release_of(base_version(), rel, sizeof(rel));
@@ -1048,7 +1108,71 @@ cmd_jailbase(int argc, char **argv)
 		j_flush();
 		return;
 	}
-	sa_usage("usage: serveradmin jailbase status | check | setup | upgrade | revert");
+	/* Back to before setup, once no jails are left (nextbsd-userland#722). */
+	if (argc == 1 && strcmp(argv[0], "remove") == 0) {
+		char used[32] = "0";
+		int c;
+
+		if (!ds_exists(ds_jails))
+			sa_fail("no-base", "the base system isn't set up");
+		(void)jail_names(&c);
+		if (c > 0)
+			sa_fail("jails", "delete this computer's jails first");
+		{
+			const char *a[] = { ZFS, "get", "-Hp", "-o", "value", "used",
+			    ds_jails, NULL };
+			struct sa_out o;
+			if (sa_run(a, &o))
+				strlcpy(used, o.out, sizeof(used));
+			used[strcspn(used, "\n")] = '\0';
+			sa_out_free(&o);
+		}
+		sa_job_begin();
+		sa_step("stop", 1, 3, "Stop starting jails at boot");
+		{
+			const char *a[] = { LAUNCHCTL, "unload", "-w", JAILS_JOB, NULL };
+			struct sa_out o;
+			(void)sa_run(a, &o);
+			sa_out_free(&o);
+		}
+		sa_step("remove", 2, 3, "Remove the base system");
+		{
+			/* pkgbase installs some files immutable (schg). */
+			const char *f[] = { "/bin/chflags", "-R", "noschg", JAILS_MNT,
+			    NULL };
+			const char *d[] = { ZFS, "destroy", "-r", ds_jails, NULL };
+			struct sa_out o;
+			(void)sa_run(f, &o);
+			sa_out_free(&o);
+			sa_must("zfs destroy", d);
+		}
+		sa_step("network", 3, 3, "Remove the jails' network bridge");
+		/* bridge0 is Server's (bridge_up made it): remove it if only the
+		 * wired port is left in it. */
+		if (if_exists(BRIDGE)) {
+			const char *s[] = { IFCONFIG, BRIDGE, NULL };
+			struct sa_out o;
+			int members = 0;
+			if (sa_run(s, &o)) {
+				for (char *l = strstr(o.out, "member: "); l != NULL;
+				    l = strstr(l + 8, "member: "))
+					members++;
+			}
+			sa_out_free(&o);
+			if (members <= 1) {
+				const char *x[] = { IFCONFIG, BRIDGE, "destroy", NULL };
+				(void)sa_run(x, &o);
+				sa_out_free(&o);
+			}
+		}
+		j_obj();
+		j_kbool("ok", true);
+		j_kint("freed", strtoll(used, NULL, 10));
+		j_end();
+		j_flush();
+		return;
+	}
+	sa_usage("usage: serveradmin jailbase status | check | setup | upgrade | revert | remove");
 }
 
 void
@@ -1083,6 +1207,8 @@ cmd_jail(int argc, char **argv)
 		release_of(base, rel, sizeof(rel));
 		strlcpy(creating, argv[1], sizeof(creating));
 		sa_on_fail = undo_create;
+		sa_job_begin();
+		sa_step("create", 1, 3, "Create the jail");
 		{
 			char relp[100];
 			const char *a[] = { ZFS, "create", "-o", PROP "managed=on",
@@ -1116,7 +1242,9 @@ cmd_jail(int argc, char **argv)
 		}
 		mount_shared(root);
 		write_repos();
+		sa_step("packages", 2, 3, "Install its network packages");
 		prepare_jail(argv[1], root);
+		sa_step("start", 3, 3, "Start it");
 		start_jail(argv[1]);
 		sa_on_fail = NULL;
 		j_obj();
