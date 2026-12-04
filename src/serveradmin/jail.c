@@ -457,6 +457,28 @@ unmount_shared(const char *root)
 	}
 }
 
+/* Jails made before nextbsd-userland#710 carry a pkg.conf serveradmin
+ * wrote, with ABI and a quoted OSVERSION that pkg drops, guessing 15.0 and
+ * refusing packages built for 15.1. Remove it, but only if it's ours. */
+#define	OLD_PKG_CONF_MARK	"# Written by serveradmin(8): this jail is FreeBSD.\n"
+
+static void
+drop_old_pkg_conf(const char *root)
+{
+	char p[PATH_MAX], head[sizeof(OLD_PKG_CONF_MARK)];
+	FILE *f;
+	size_t n;
+
+	snprintf(p, sizeof(p), "%s/usr/local/etc/pkg.conf", root);
+	if ((f = fopen(p, "r")) == NULL)
+		return;
+	n = fread(head, 1, sizeof(head) - 1, f);
+	fclose(f);
+	head[n] = '\0';
+	if (strcmp(head, OLD_PKG_CONF_MARK) == 0)
+		(void)unlink(p);
+}
+
 static void
 start_jail(const char *name)
 {
@@ -470,6 +492,7 @@ start_jail(const char *name)
 	if (base == NULL)
 		sa_fail("no-base", "the base system isn't set up");
 	jail_root(name, root, sizeof(root));
+	drop_old_pkg_conf(root);
 	bridge_up();
 	mount_shared(root);
 	epair_names(name, ea, eb, sizeof(ea));
@@ -721,19 +744,10 @@ prepare_jail(const char *name, const char *root)
 			free(text);
 		}
 	}
-	/* Until the kernel reports FreeBSD inside jails (nextbsd-kernel#440),
-	 * pkg in a jail would take its ABI from uname -s, NextBSD. */
-	{
-		char abi[64], osver[16], t[256];
-
-		freebsd_abi(abi, sizeof(abi), osver, sizeof(osver));
-		snprintf(p, sizeof(p), "%s/usr/local/etc", root);
-		(void)mkdir(p, 0755);
-		snprintf(p, sizeof(p), "%s/usr/local/etc/pkg.conf", root);
-		snprintf(t, sizeof(t), "# Written by serveradmin(8): this jail is FreeBSD.\n"
-		    "ABI = \"%s\";\nOSVERSION = \"%s\";\n", abi, osver);
-		write_file(p, t, 0644);
-	}
+	/* No ABI or OSVERSION for pkg inside the jail: the kernel reports
+	 * FreeBSD there (ostype, osrelease, osreldate), and the base's own
+	 * binaries carry FreeBSD's ELF note, so pkg works both out itself and
+	 * follows the base through upgrades (nextbsd-userland#710). */
 	{
 		const char *ex[] = { "install", "-y", "-r", "FreeBSD",
 		    "mDNSResponder", "mDNSResponder_nss", NULL };
