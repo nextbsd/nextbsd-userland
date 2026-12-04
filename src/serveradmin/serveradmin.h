@@ -85,6 +85,20 @@ void	cmd_jailbase(int, char **);
 void	cmd_jail(int, char **);
 void	cmd_crashdumps(int, char **);
 void	cmd_log(int, char **);
+void	cmd_job(int, char **);
+
+/* ---- progress for long jobs (progress.c, nextbsd-userland#711) ------- */
+extern bool sa_progress;	/* --progress: stream {"progress":...} lines */
+/* Step id, its number of how many, and the words for it. */
+void	sa_step(const char *id, int n, int of, const char *label);
+/* The step to announce when the next pkg run starts installing. */
+void	sa_step_at_install(const char *id, int n, int of, const char *label);
+/* Run pkg like sa_run; with --progress, stream what it fetches and
+ * installs. Fails the request with "cancelled" if the job is cancelled. */
+bool	sa_run_pkg(const char *const argv[], struct sa_out *);
+/* This is the running job: serveradmin job cancel stops it. */
+void	sa_job_begin(void);
+bool	sa_cancelled(void);
 
 /* Shared facts (status.c). */
 const char *sa_main_pool(void);		/* the pool holding / */

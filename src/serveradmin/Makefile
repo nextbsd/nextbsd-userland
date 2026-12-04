@@ -11,7 +11,7 @@
 
 PROG=		serveradmin
 MAN=		serveradmin.8
-SRCS=		serveradmin.c json.c run.c check.c status.c pair.c update.c accounts.c storage.c jail.c crash.c logs.c mdns.c
+SRCS=		serveradmin.c json.c run.c check.c status.c pair.c update.c accounts.c storage.c jail.c crash.c logs.c mdns.c progress.c
 BINDIR=		/usr/sbin
 
 WARNS=		0

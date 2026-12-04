@@ -11,6 +11,7 @@
 .Ar command
 .Op Ar arguments
 .Op Fl -json
+.Op Fl -progress
 .Sh DESCRIPTION
 .Nm
 is what Server.app runs on each NextBSD computer it manages, this one
@@ -22,6 +23,26 @@ with a non-zero exit status (2 for a usage error).
 Nothing a caller sends is run as a command or used as a path.
 .Fl -json
 is accepted anywhere and changes nothing: every answer is JSON.
+.Pp
+.Fl -progress ,
+also accepted anywhere, makes the long jobs
+.Cm ( jailbase setup ,
+.Cm upgrade ,
+.Cm remove
+and
+.Cm jail create )
+print one line of JSON per step, package and transfer update before the
+answer, for example
+.Dl {"progress":{"step":"download","n":2,"of":4,"label":"Download packages"}}
+.Dl {"progress":{"phase":"download","n":23,"of":184,"package":"FreeBSD-runtime-15.1p8","done":222298112,"total":509607936,"rate":7130317,"host":"..."}}
+.Dl {"progress":{"phase":"install","n":12,"of":184,"package":"FreeBSD-clibs-15.1p4"}}
+.Dl {"progress":{"log":"..."}}
+.Cm status
+lists what this
+.Nm
+can do in
+.Dq features
+.Pq Dq progress , Dq cancel .
 .Nm
 refuses to run unless it is root.
 .Pp
@@ -76,10 +97,13 @@ A disk must be one
 reports as not in use.
 .It Cm disk list
 Disks not in a pool, not mounted and not swap.
-.It Cm jailbase status | check | setup | upgrade | revert
+.It Cm jailbase status | check | setup | upgrade | revert | remove
 The base system all jails share: FreeBSD's pkgbase set
 FreeBSD-set-base-jail at the release this computer is synced to, in
 .Pa <pool>/jails/base .
+Its packages come straight from the host pkg.FreeBSD.org redirects the
+base repository to, when that can be found, so pkg keeps one connection
+open.
 .Cm setup
 also creates the datasets, makes bridge0 on the wired interface and
 enables the org.nextbsd.jails launchd job.
@@ -87,6 +111,17 @@ enables the org.nextbsd.jails launchd job.
 snapshots the base, upgrades it and restarts each jail once;
 .Cm revert
 returns to the snapshot.
+.Cm remove ,
+once no jails are left, unloads the job, destroys
+.Pa <pool>/jails
+(base, packages and settings) and removes bridge0 if only the wired
+interface is in it; it answers how many bytes it freed.
+.It Cm job cancel
+Stops the long job that's running (its process is in
+.Pa /var/run/serveradmin-job.pid ) ;
+that job answers
+.Dl {"error": "Cancelled", "code": "cancelled"}
+and undoes what it had half done.
 .It Cm jail list | create Ar name | start Ar name | Fl -all | stop Ar name | restart Ar name | delete Ar name
 .It Cm jail security Ar name Cm raw_sockets | sysvipc Cm on | off
 .It Cm jail autostart Ar name Cm on | off
@@ -130,6 +165,9 @@ Who is signed in, and recent system log lines.
 .Bl -tag -width indent -compact
 .It Pa /usr/local/jails
 the jail base and containers
+.It Pa /var/run/serveradmin-job.pid
+the long job that's running, for
+.Cm job cancel
 .It Pa /Local/Library/Preferences/org.nextbsd.serveradmin.crashdumps.conf
 the collecting computer this one sends crash dumps to
 .It Pa /System/Library/LaunchDaemons/org.nextbsd.jails.plist

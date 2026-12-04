@@ -330,6 +330,13 @@ cmd_status(int argc, char **argv)
 	j_obj();
 	j_kstr("os", ostype);
 	j_kint("protocol", SA_PROTOCOL);
+	/* What this serveradmin can do beyond the protocol: Server.app asks
+	 * for progress only where it's offered (nextbsd-userland#711). */
+	j_key("features");
+	j_arr();
+	j_str("progress");
+	j_str("cancel");
+	j_aend();
 	j_kstr("version", plist_string("ProductVersion", v, sizeof(v)) ? v : "");
 	j_kstr("build", plist_string("ProductBuildVersion", v, sizeof(v)) ? v : "");
 	j_kstr("freebsd", sa_freebsd_release());
