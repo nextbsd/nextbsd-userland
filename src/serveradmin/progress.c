@@ -433,7 +433,21 @@ sa_run_pkg(const char *const argv[], struct sa_out *o)
 	if (!sa_progress)
 		return (sa_run(argv, o));
 	memset(&t, 0, sizeof(t));
+	/* The dry run is where pkg refreshes its repository catalogue, which
+	 * takes a while inside a new jail (about 20 s on a VM) and printed
+	 * nothing: Server showed "Getting ready…" with empty Details
+	 * (nextbsd/apps-server#20). Say what's happening first. */
+	printf("{\"progress\":{\"phase\":\"catalogue\"}}\n");
+	fflush(stdout);
+	log_line("Updating the list of packages and working out what's "
+	    "needed...");
 	plan(argv, &t.of, &t.total);
+	if (t.of > 0) {
+		char b[96];
+		snprintf(b, sizeof(b), "%d package%s needed.", t.of,
+		    t.of == 1 ? "" : "s");
+		log_line(b);
+	}
 	if (mkdtemp(dir) == NULL)
 		return (sa_run(argv, o));
 	snprintf(fifo, sizeof(fifo), "%s/events", dir);
