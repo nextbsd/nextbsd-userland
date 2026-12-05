@@ -2,7 +2,7 @@
 .\"
 .\" Copyright (c) 2026 Joseph Maloney
 .\"
-.Dd November 22, 2026
+.Dd December 5, 2026
 .Dt SW_VERS 1
 .Os NextBSD
 .Sh NAME
@@ -16,6 +16,8 @@
 .Fl productVersion
 .Nm
 .Fl buildVersion
+.Nm
+.Fl freebsdRelease
 .Sh DESCRIPTION
 .Nm
 prints the name, version and build of the installed operating system.
@@ -28,7 +30,7 @@ BuildVersion:	42
 .Ed
 .Pp
 The options print one value alone:
-.Bl -tag -width "-productVersion"
+.Bl -tag -width "-freebsdRelease"
 .It Fl productName
 The product name,
 .Ql NextBSD .
@@ -37,6 +39,15 @@ The product version, which matches the kernel's
 .Ql uname -r .
 .It Fl buildVersion
 The build number of the installed system.
+.It Fl freebsdRelease
+The FreeBSD release that NextBSD's base system is built from, such as
+.Ql 15.1-RELEASE :
+the release a jail's shared base should match.
+It is the release of
+.Ql freebsd-version -u
+without its patch level, and changes only when NextBSD moves to a new
+FreeBSD release.
+It isn't part of the summary.
 .El
 .Pp
 The installed packages are versioned
@@ -60,9 +71,10 @@ moves to it.
 .It Pa /System/Library/CoreServices/SystemVersion.plist
 Where the values come from:
 .Li ProductName ,
-.Li ProductVersion
+.Li ProductVersion ,
+.Li ProductBuildVersion
 and
-.Li ProductBuildVersion .
+.Li FreeBSDRelease .
 The
 .Li NextBSD-server
 package installs it, and

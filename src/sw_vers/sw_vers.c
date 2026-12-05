@@ -52,6 +52,10 @@
  *     installed before #536 has none.
  *   - -productVersion no longer consults MacOSXProductVersion, a key only
  *     Darwin's own plist carried.
+ *   - -freebsdRelease prints NextBSD's FreeBSDRelease key, the FreeBSD
+ *     release the system's base is built from (e.g. 15.1-RELEASE;
+ *     nextbsd/nextbsd#793), so scripts needn't parse the plist. It isn't in
+ *     the summary, which stays as Darwin prints it.
  */
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -69,8 +73,8 @@ static const char *progname;
 static void
 usage(void)
 {
-	fprintf(stderr, "Usage: %s [-productName|-productVersion|-buildVersion]\n",
-	    progname);
+	fprintf(stderr, "Usage: %s [-productName|-productVersion|-buildVersion|"
+	    "-freebsdRelease]\n", progname);
 	exit(1);
 }
 
@@ -148,7 +152,8 @@ main(int argc, char *argv[])
 		usage();
 	if (argc == 2 && strcmp(argv[1], "-productName") != 0 &&
 	    strcmp(argv[1], "-productVersion") != 0 &&
-	    strcmp(argv[1], "-buildVersion") != 0)
+	    strcmp(argv[1], "-buildVersion") != 0 &&
+	    strcmp(argv[1], "-freebsdRelease") != 0)
 		usage();
 
 	if ((dict = copy_system_version_dictionary()) == NULL)
@@ -159,6 +164,8 @@ main(int argc, char *argv[])
 			str = value(dict, CFSTR("ProductName"));
 		else if (!strcmp(argv[1], "-productVersion"))
 			str = value(dict, CFSTR("ProductVersion"));
+		else if (!strcmp(argv[1], "-freebsdRelease"))
+			str = value(dict, CFSTR("FreeBSDRelease"));
 		else
 			str = value(dict, CFSTR("ProductBuildVersion"));
 		CFRetain(str);
