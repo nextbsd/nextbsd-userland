@@ -20,7 +20,12 @@
 #endif
 
 #if defined(__FreeBSD__)
-#include <libutil.h>
+/* NextBSD: no <libutil.h> here. libdispatch calls nothing from libutil,
+ * and this header is public: every program that includes <dispatch/
+ * dispatch.h> (GNUstep's Foundation does) got FreeBSD's libutil.h with
+ * it, whose `typedef struct _property *properties` broke any source using
+ * `properties` as a name (The Unarchiver, nextbsd/apps-software#25).
+ * Darwin's dispatch headers don't leak libutil either. */
 #include <fcntl.h>
 #endif
 #include <sys/param.h>
