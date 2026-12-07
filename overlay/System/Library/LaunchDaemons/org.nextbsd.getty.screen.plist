@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  org.nextbsd.getty.screen.plist
+
+  A login prompt on the screen when org.nextbsd.getty gave its one login to
+  a serial port and the machine has a screen too (nextbsd/nextbsd#838).
+
+  Why it is needed:
+    org.nextbsd.getty serves the serial console whenever the loader set
+    boot_serial=YES, on the grounds that someone asked for it. The EFI
+    loader also sets it, with boot_multicons=YES, when the firmware's own
+    console list (ConOut) names a UART: a server with serial redirection
+    on, or a VirtualBox VM with UEFI and a serial port. Nobody asked, the
+    automatic login and its welcome go to the UART, and the monitor shows
+    a black screen with a cursor: the machine looks frozen though it is up.
+
+  When it runs a getty (all of these):
+    - the loader was asked for, or chose, a serial console (the same test
+      as org.nextbsd.getty: console contains comconsole, or boot_serial);
+    - there is a screen (/dev/ttyv0);
+    - /dev/console is not that screen. kern.console lists the configured
+      consoles first, and /dev/console is bound to the first of them. When
+      that is ttyv0, org.nextbsd.getty's "console" getty is already on the
+      screen, and a second one here would fail login_tty() with EPERM and
+      be respawned for ever (the reason the two old jobs became one);
+    - no graphical loginwindow is loaded: it owns the screen.
+  Otherwise it sleeps, because exiting would have KeepAlive start it again
+  every 10 seconds.
+
+  It never logs in automatically. The automatic login stays where
+  org.nextbsd.getty puts it, so a serial console and CI see no change; the
+  screen gets the ordinary login prompt.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.nextbsd.getty.screen</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>serial=no; case "$(kenv -q console)" in *comconsole*) serial=yes ;; esac; case "$(kenv -q boot_serial)" in [Yy][Ee][Ss]) serial=yes ;; esac; if [ $serial = yes ] &amp;&amp; test -c /dev/ttyv0; then case "$(sysctl -n kern.console 2&gt;/dev/null)" in ttyv0,*) ;; *) while /bin/launchctl list io.github.gershwin-desktop.loginwindow &gt;/dev/null 2&gt;&amp;1 || /bin/launchctl list org.nextbsd.loginwindow &gt;/dev/null 2&gt;&amp;1; do sleep 60; done; exec /usr/libexec/getty 3wire.9600 ttyv0 ;; esac; fi; while :; do sleep 3600; done</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+</dict>
+</plist>
