@@ -22,7 +22,7 @@
  *   jailbase status | check | setup | upgrade | revert | remove
  *   jail list | create NAME | start NAME|--all | stop NAME | restart NAME
  *   jail delete NAME | security NAME raw_sockets|sysvipc on|off
- *   jail name-check NAME | send NAME | receive NAME | console-check NAME
+ *   jail name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | console-check NAME
  */
 
 #include <sys/types.h>
@@ -359,6 +359,20 @@ prop_on(const char *name, const char *prop)
 	on = sa_run(a, &o) && strncmp(o.out, "on", 2) == 0;
 	sa_out_free(&o);
 	return (on);
+}
+
+/* This computer's processor architecture (amd64, aarch64). A jail's own
+ * software, what pkg put in its /usr/local, is built for one. */
+static const char *
+host_arch(void)
+{
+	static char arch[32];
+	size_t n = sizeof(arch);
+
+	if (arch[0] == '\0' &&
+	    sysctlbyname("hw.machine_arch", arch, &n, NULL, 0) != 0)
+		arch[0] = '\0';
+	return (arch);
 }
 
 static void
@@ -863,6 +877,14 @@ jail_list(void)
 		j_kbool("running", run);
 		j_kint("jid", run ? jid : 0);
 		j_kstr("release", rel);
+		{
+			/* A jail made before the property existed was made
+			 * here, or came from the same kind of computer. */
+			char arch[32];
+
+			prop_get(n[i], "arch", arch, sizeof(arch));
+			j_kstr("arch", arch[0] != '\0' ? arch : host_arch());
+		}
 		j_kbool("autostart", prop_on(n[i], "autostart"));
 		j_kbool("raw_sockets", prop_on(n[i], "raw_sockets"));
 		j_kbool("sysvipc", prop_on(n[i], "sysvipc"));
@@ -953,6 +975,7 @@ cmd_jailbase(int argc, char **argv)
 		v = base_version();
 		j_obj();
 		j_kstr("release", sa_freebsd_release());
+		j_kstr("arch", host_arch());
 		j_kbool("wired", sa_wired(ifn, sizeof(ifn), &conn) && conn);
 		j_key("base");
 		if (v != NULL) {
@@ -1210,11 +1233,15 @@ cmd_jail(int argc, char **argv)
 		sa_job_begin();
 		sa_step("create", 1, 3, "Create the jail");
 		{
-			char relp[100];
+			char relp[100], archp[100];
 			const char *a[] = { ZFS, "create", "-o", PROP "managed=on",
 			    "-o", PROP "autostart=on", "-o", PROP "raw_sockets=on",
-			    "-o", PROP "sysvipc=off", "-o", relp, ds, NULL };
+			    "-o", PROP "sysvipc=off", "-o", relp, "-o", archp, ds,
+			    NULL };
 			snprintf(relp, sizeof(relp), PROP "release=%s", rel);
+			/* What its software is built for: send carries it, and
+			 * receive on another kind of computer refuses it. */
+			snprintf(archp, sizeof(archp), PROP "arch=%s", host_arch());
 			sa_must("zfs create", a);
 		}
 		for (int i = 0; own_dirs[i] != NULL; i++) {
@@ -1339,7 +1366,8 @@ cmd_jail(int argc, char **argv)
 	 * Moving and cloning: send writes a zfs send -p stream of the jail's
 	 * dataset to stdout; receive reads one from stdin into a new jail of
 	 * the given name. Both computers' bases must be the same FreeBSD
-	 * release; Server checks first, and receive checks again.
+	 * release, and the computers the same architecture; Server checks
+	 * first, and receive checks again.
 	 */
 	if (argc == 2 && strcmp(argv[0], "send") == 0) {
 		char snap[450], *err;
@@ -1366,9 +1394,9 @@ cmd_jail(int argc, char **argv)
 		sa_out_free(&o);
 		exit(0);
 	}
-	if (argc == 4 && strcmp(argv[0], "receive") == 0) {
+	if ((argc == 4 || argc == 5) && strcmp(argv[0], "receive") == 0) {
 		const char *why, *base = base_version();
-		char rel[64], *err, snap[450];
+		char rel[64], arch[32], *err, snap[450];
 		bool clone = strcmp(argv[2], "clone") == 0;
 		const char *a[] = { ZFS, "receive", "-u", ds, NULL };
 
@@ -1380,6 +1408,14 @@ cmd_jail(int argc, char **argv)
 		if (strcmp(rel, argv[3]) != 0)
 			sa_fail("release", "this computer's jails run FreeBSD %s, "
 			    "and the jail runs %s", rel, argv[3]);
+		/* A jail's own software is built for one kind of processor,
+		 * and nothing here runs another's (nextbsd/nextbsd#840): the
+		 * jail would start with none of what's installed in it
+		 * working, not even its pkg. Refused before the stream is
+		 * read when the sender says what it is. */
+		if (argc == 5 && strcmp(argv[4], host_arch()) != 0)
+			sa_fail("arch", "this is an %s computer, and the jail's "
+			    "software is built for %s", host_arch(), argv[4]);
 		/* A clone must not be found on the network; a moved jail is
 		 * still there until it has started here. */
 		if ((why = name_problem(argv[1], clone))[0] != '\0')
@@ -1389,6 +1425,20 @@ cmd_jail(int argc, char **argv)
 		jail_ds(argv[1], ds, sizeof(ds));
 		if (!sa_run_stdio(a, &err))
 			sa_fail("failed", "zfs receive: %s", err);
+		/* The stream carries the jail's own record of it too, for a
+		 * sender that didn't say. */
+		prop_get(argv[1], "arch", arch, sizeof(arch));
+		if (arch[0] != '\0' && strcmp(arch, host_arch()) != 0) {
+			const char *x[] = { ZFS, "destroy", "-r", ds, NULL };
+			struct sa_out o;
+
+			(void)sa_run(x, &o);
+			sa_out_free(&o);
+			sa_fail("arch", "this is an %s computer, and the jail's "
+			    "software is built for %s", host_arch(), arch);
+		}
+		if (arch[0] == '\0')
+			prop_set(argv[1], "arch", argc == 5 ? argv[4] : host_arch());
 		snprintf(snap, sizeof(snap), "%s@serveradmin-send", ds);
 		{
 			const char *d[] = { ZFS, "destroy", snap, NULL };
@@ -1432,5 +1482,5 @@ cmd_jail(int argc, char **argv)
 		j_flush();
 		return;
 	}
-	sa_usage("usage: serveradmin jail list | create NAME | start NAME|--all | stop NAME | restart NAME | delete NAME | security NAME raw_sockets|sysvipc on|off | autostart NAME on|off | name-check NAME | send NAME | receive NAME move|clone RELEASE | release NAME");
+	sa_usage("usage: serveradmin jail list | create NAME | start NAME|--all | stop NAME | restart NAME | delete NAME | security NAME raw_sockets|sysvipc on|off | autostart NAME on|off | name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | release NAME");
 }
