@@ -875,10 +875,14 @@ fi
 # ttyv0 when there is a screen, otherwise /dev/console. /dev/console is the
 # first entry of kern.console's active list (kern_cons.c: cnadd/cnselect keep
 # the selected console at the head of cn_devlist). Assert there is exactly one
-# getty job, and that the terminal the rule picks is owned by getty, or by a
+# login job, and that the terminal the rule picks is owned by getty, or by a
 # login or shell if someone is already signed in there.
+# org.nextbsd.getty.screen is the one other job allowed (nextbsd/nextbsd#838):
+# when the login went to a serial port and there is a screen that isn't
+# /dev/console, it puts a plain login prompt on ttyv0 so the monitor isn't
+# black. Everywhere else it sleeps. Any third org.nextbsd.getty* job fails.
 echo "==> getty: one job, on the terminal the loader settings pick"
-getty_jobs=$(launchctl list 2>/dev/null | awk '$3 ~ /^org\.nextbsd\.getty/ { n++ } END { print n + 0 }')
+getty_jobs=$(launchctl list 2>/dev/null | awk '$3 ~ /^org\.nextbsd\.getty/ && $3 != "org.nextbsd.getty.screen" { n++ } END { print n + 0 }')
 if [ "$getty_jobs" -ne 1 ] || ! launchctl list 2>/dev/null | awk '$3 == "org.nextbsd.getty" { f = 1 } END { exit !f }'; then
     echo "GETTY-FAIL: expected exactly one getty job (org.nextbsd.getty), found $getty_jobs"
 else
@@ -900,6 +904,17 @@ else
         echo "GETTY-OK: one job; $getty_want -> $getty_tty served by: $getty_owner"
     else
         echo "GETTY-FAIL: rule picked $getty_want (${getty_tty:-no tty}) but no process owns it"
+    fi
+    # The screen's own prompt, where the rule above sent the login elsewhere.
+    if [ "$getty_want" = console ] && [ -c /dev/ttyv0 ] && [ "$getty_tty" != ttyv0 ] &&
+        ! launchctl list io.github.gershwin-desktop.loginwindow >/dev/null 2>&1 &&
+        ! launchctl list org.nextbsd.loginwindow >/dev/null 2>&1; then
+        screen_owner=$(ps -A -o tty= -o command= 2>/dev/null | awk '$1 == "ttyv0" || $1 == "v0" { $1 = ""; sub(/^ /, ""); print; exit }')
+        if [ -n "$screen_owner" ]; then
+            echo "GETTY-SCREEN-OK: login on $getty_tty, and the screen (ttyv0) served by: $screen_owner"
+        else
+            echo "GETTY-FAIL: login on $getty_tty and a screen with no login prompt (org.nextbsd.getty.screen)"
+        fi
     fi
 fi
 
