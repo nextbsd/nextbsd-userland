@@ -1,18 +1,17 @@
-// tzsetup — pick a time zone, in the installer's look, and offer to keep the
-// clock synchronised in the same breath (nextbsd-userland#302, E18 U18).
+// tzsetup — pick a time zone, in the installer's look (nextbsd-userland#302,
+// E18 U18).
 //
 // Replaces FreeBSD's bsddialog tzsetup at the same path, so the muscle memory
 // and the greeter's task list both stay right; nextbsd-freebsd-compat strips
 // the base copy the way it does for passwd and adduser.
 //
-// WHY THE NTP CHECKBOX IS HERE
+// NO NETWORK TIME HERE
 //
-// Setting a time zone and keeping the clock right are one thought. The NTP job
-// ships enabled (nextbsd/nextbsd#854), and this is where someone turns it off
-// or back on -- the alternative is telling them to go and run
-// `launchctl unload -w org.nextbsd.ntpd`, which is a worse answer than a
-// checkbox. Darwin agrees, incidentally: its systemsetup carries -settimezone
-// and -setusingnetworktime side by side.
+// The clock is set from the network by org.nextbsd.ntpd, which ships enabled
+// (nextbsd/nextbsd#854), so there is nothing to ask. This used to carry a
+// checkbox for it, from when the job shipped Disabled
+// (nextbsd-userland#746). Date & Time turns network time off, or
+// `launchctl unload -w` on the job.
 //
 // Three screens: region, zone, confirm. The apply half is in apply.cpp so the
 // non-interactive path runs exactly the code the dialog does.
@@ -45,7 +44,6 @@ struct State {
   std::vector<std::string> regions;
   int region = 0;
   int zone = 0;
-  bool ntp = true;
   std::vector<tz::Zone> in_region;   // the current region's zones
   std::string current;               // the zone already set, if any
 };
@@ -141,8 +139,6 @@ int main(int argc, char* argv[]) {
       if (st.in_region[i].name == st.current)
         st.zone = (int)i;
 
-  st.ntp = tz::ntp_loaded(paths);
-
   auto screen = ScreenInteractive::Fullscreen();
   int step = 0;                 // 0 region, 1 zone, 2 confirm
   std::string error;
@@ -150,7 +146,8 @@ int main(int argc, char* argv[]) {
   auto region_menu = Menu(&st.regions, &st.region);
   std::vector<std::string> zone_labels;
   auto zone_menu = Menu(&zone_labels, &st.zone);
-  auto ntp_box = Checkbox("Keep the clock synchronised over the network", &st.ntp);
+  // The confirm screen has nothing to move between: Enter applies.
+  auto confirm = Renderer([] { return text(""); });
 
   auto relabel = [&] {
     refill(st);
@@ -160,7 +157,7 @@ int main(int argc, char* argv[]) {
   };
   relabel();
 
-  auto container = Container::Tab({region_menu, zone_menu, ntp_box}, &step);
+  auto container = Container::Tab({region_menu, zone_menu, confirm}, &step);
 
   auto app = CatchEvent(container, [&](Event e) {
     if (e == Event::Escape || e == Event::Character('q')) {
@@ -174,8 +171,6 @@ int main(int argc, char* argv[]) {
       // Confirm.
       const tz::Zone& z = st.in_region[(size_t)st.zone];
       error = tz::set_zone(paths, z.name);
-      if (error.empty() && st.ntp != tz::ntp_loaded(paths))
-        error = tz::set_ntp(paths, st.ntp);
       screen.Exit();
       return true;
     }
@@ -199,12 +194,9 @@ int main(int argc, char* argv[]) {
                             hbox({nbui::hint("time zone   "),
                                   text(z.name) | color(nbui::accent) | bold}),
                             text(""),
-                            ntp_box->Render(),
-                            text(""),
-                            nbui::hint("The clock is set from the network by"),
-                            nbui::hint("org.nextbsd.ntpd, which ships turned on."),
+                            nbui::hint("The clock is set from the network."),
                         }),
-                        {{"Space", "toggle"}, {"Enter", "apply"}, {"Esc", "back"}});
+                        {{"Enter", "apply"}, {"Esc", "back"}});
   });
 
   screen.Loop(renderer);

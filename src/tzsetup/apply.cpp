@@ -1,7 +1,6 @@
 #include "apply.hpp"
 
 #include <sys/stat.h>
-#include <sys/wait.h>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -9,35 +8,12 @@
 #include <cerrno>
 #include <cstring>
 #include <fstream>
-#include <vector>
 
 namespace tz {
 namespace {
 
 std::string err(const std::string& what) {
   return what + ": " + std::strerror(errno);
-}
-
-// Run a program and report whether it exited 0. No shell: the zone name comes
-// from a table but the launchctl path and label are ours, and a fork/exec keeps
-// it that way regardless.
-bool run(const std::string& prog, const std::vector<std::string>& args) {
-  pid_t pid = fork();
-  if (pid == -1)
-    return false;
-  if (pid == 0) {
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>(prog.c_str()));
-    for (const auto& a : args)
-      argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
-    execv(prog.c_str(), argv.data());
-    _exit(127);
-  }
-  int st = 0;
-  if (waitpid(pid, &st, 0) == -1)
-    return false;
-  return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
 }  // namespace
@@ -92,20 +68,6 @@ std::string set_zone(const Paths& p, const std::string& zone) {
   db << zone << "\n";
   if (!db)
     return err("writing " + p.db);
-  return "";
-}
-
-bool ntp_loaded(const Paths& p) {
-  return run(p.launchctl, {"list", "org.nextbsd.ntpd"});
-}
-
-std::string set_ntp(const Paths& p, bool on) {
-  struct stat st;
-  if (stat(p.ntp_plist.c_str(), &st) == -1)
-    return "org.nextbsd.ntpd is not installed";
-  if (!run(p.launchctl, {on ? "load" : "unload", "-w", p.ntp_plist}))
-    return std::string("launchctl ") + (on ? "load" : "unload") +
-           " -w did not succeed";
   return "";
 }
 

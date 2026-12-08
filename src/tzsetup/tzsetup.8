@@ -2,12 +2,12 @@
 .\"
 .\" Copyright (c) 2026 Joseph Maloney
 .\"
-.Dd September 25, 2026
+.Dd December 8, 2026
 .Dt TZSETUP 8
 .Os NextBSD
 .Sh NAME
 .Nm tzsetup
-.Nd set the time zone, and the network clock with it
+.Nd set the time zone
 .Sh SYNOPSIS
 .Nm
 .Op Fl n
@@ -18,7 +18,7 @@
 .Nm
 sets the machine's time zone.
 Run with no arguments it asks, in three screens \(em region, zone, then a
-confirmation that also offers to keep the clock synchronised over the network.
+confirmation.
 Given a
 .Ar zone
 it sets it and says nothing, which is what a script or an installer wants.
@@ -36,24 +36,14 @@ would break a single-user boot, where only the root filesystem is mounted.
 records the zone's name, so anything asking which zone this is gets an answer
 without comparing file contents.
 .Ss The network clock
-The confirmation screen carries a checkbox:
-.Pp
-.Dl [x] Keep the clock synchronised over the network
-.Pp
-Ticked, it runs
-.Li launchctl load -w
-on
-.Li org.nextbsd.ntpd ,
-which persists across reboots through launchd's overrides database.
-Unticked on a machine where the job is already running, it unloads it.
-The box shows the job's current state when the screen opens, so leaving it
-alone changes nothing.
-.Pp
-That job ships
-.Li Disabled ,
-so without this it is off on every fresh install and nothing says so.
-Setting a time zone and keeping the clock right are one thought, which is why
-they are one screen.
+.Nm
+does not touch it.
+The clock is set from the network by the
+.Li org.nextbsd.ntpd
+job, which is on from the start.
+Turn it off in Date & Time, or with
+.Li launchctl unload -w
+on the job.
 .Sh OPTIONS
 .Bl -tag -width indent
 .It Fl l
