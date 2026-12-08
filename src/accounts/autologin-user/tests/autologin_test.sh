@@ -182,6 +182,37 @@ seed
 : > "$fix/Users.plist"
 cksays "an empty Users.plist suppresses it" ""
 
+# ---- -p: the name a login window fills in (nextbsd/nextbsd#858)
+seed
+: > "$fix/loginwindow.plist"
+cksays "-p names the passwordless admin" "admin" -p
+cksays "and again: it isn't once per boot" "admin" -p
+cksays "and doesn't use up the automatic login" "admin" -g
+cksays "nor does the automatic login stop it" "admin" -p
+
+seed
+sed -e 's#</dict></plist>#<key>joe</key><dict><key>username</key><string>joe</string><key>uid</key><integer>5001</integer></dict></dict></plist>#' \
+    "$fix/Users.plist" > "$fix/Users.plist.new" && mv "$fix/Users.plist.new" "$fix/Users.plist"
+cksays "-p still names admin beside a second account" "admin" -p
+
+seed
+sed -e 's#<key>noPassword</key><true/>##' \
+    "$fix/Users.plist" > "$fix/Users.plist.new" && mv "$fix/Users.plist.new" "$fix/Users.plist"
+cksays "-p says nothing once admin has a password" "" -p
+
+seed
+sed -e 's/>admin</>joe</g' -e 's/<key>admin<\/key>/<key>joe<\/key>/' \
+    "$fix/Users.plist" > "$fix/Users.plist.new" && mv "$fix/Users.plist.new" "$fix/Users.plist"
+cksays "-p says nothing for another passwordless account" "" -p
+
+seed
+: > "$fix/Network-Domain.plist"
+cksays "-p says nothing on a joined client" "" -p
+
+seed
+rm -f "$fix/Users.plist"
+cksays "-p says nothing without a Users.plist" "" -p
+
 printf '\n%d checks, %d failures\n' "$((pass + fail))" "$fail"
 if [ "$fail" -eq 0 ]; then
 	echo "AUTOLOGIN-OK: every clause suppresses automatic login on its own"
