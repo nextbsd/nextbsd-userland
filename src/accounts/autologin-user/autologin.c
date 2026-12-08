@@ -88,6 +88,16 @@
  * the same once-per-boot marker applies, but the "a login window is
  * installed" clause is skipped: the login window is the one asking.
  *
+ * FOR A LOGIN WINDOW'S NAME FIELD (-p)
+ *
+ * After the one automatic login of a boot, a login window shows its panel
+ * with an empty name, and nothing says the name to type is "admin"
+ * (nextbsd/nextbsd#858). With -p this prints "admin" when there is a local
+ * account of that name with noPassword set, on a machine that isn't a
+ * joined client, so the login window can fill the name in. It logs nobody
+ * in: the once-per-boot marker is neither read nor written, and other
+ * accounts and an installed login window don't matter.
+ *
  * Darwin instead stores an explicit autoLoginUser in a loginwindow
  * preference and keeps an obfuscated password in /etc/kcpassword, and ships
  * it off by default because Setup Assistant always sets a password. This
@@ -304,12 +314,16 @@ main(int argc, char *argv[])
 	const char *name;
 	char *buf;
 	size_t len;
-	int ch, for_loginwindow = 0, nopass = 0;
+	int ch, for_loginwindow = 0, prefill = 0, nopass = 0;
+	size_t i;
 
-	while ((ch = getopt(argc, argv, "g")) != -1) {
+	while ((ch = getopt(argc, argv, "gp")) != -1) {
 		switch (ch) {
 		case 'g':
 			for_loginwindow = 1;
+			break;
+		case 'p':
+			prefill = 1;
 			break;
 		default:
 			return (0);	/* unknown option: no automatic login */
@@ -317,7 +331,7 @@ main(int argc, char *argv[])
 	}
 
 	/* It already happened this boot; see ONCE PER BOOT. */
-	if (used_this_boot())
+	if (!prefill && used_this_boot())
 		return (0);
 
 	/*
@@ -338,7 +352,7 @@ main(int argc, char *argv[])
 	 * decides once, at boot, and there is nothing to ask launchd that
 	 * would be true yet this early anyway.
 	 */
-	if (!for_loginwindow && (access(LOGINWINDOW_PLIST, F_OK) == 0 ||
+	if (!prefill && !for_loginwindow && (access(LOGINWINDOW_PLIST, F_OK) == 0 ||
 	    access(NEXTBSD_LOGINWINDOW_PLIST, F_OK) == 0))
 		return (0);
 
@@ -349,6 +363,27 @@ main(int argc, char *argv[])
 	free(buf);
 	if (root == NULL)
 		return (0);
+
+	/* -p: any record named admin with noPassword; see the comment above. */
+	if (prefill) {
+		if (root->type != PL_DICT)
+			goto done;
+		for (i = 0; i < (size_t)root->nchildren; i++) {
+			rec = root->children[i];
+			if (rec->type != PL_DICT)
+				continue;
+			name = pl_dict_string(rec, "username");
+			if (name == NULL || name[0] == '\0')
+				name = rec->key;
+			if (name == NULL || strcmp(name, AUTOLOGIN_USER) != 0)
+				continue;
+			if (pl_dict_bool(rec, "noPassword", &nopass) == 0 &&
+			    nopass)
+				puts(AUTOLOGIN_USER);
+			break;
+		}
+		goto done;
+	}
 
 	/* Exactly one record, and it must be a user. */
 	if (root->type != PL_DICT || root->nchildren != 1)
