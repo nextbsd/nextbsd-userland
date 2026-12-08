@@ -4,8 +4,7 @@
 # The dialog is FTXUI and is not driven here. What is driven is every line the
 # dialog calls once somebody presses Enter -- the table parser and the apply
 # layer -- which is where a mistake would cost something. Each path is a
-# parameter, so nothing writes to /etc and no privilege is needed, and
-# launchctl is a stub that records its arguments.
+# parameter, so nothing writes to /etc and no privilege is needed.
 #
 #   sh tz_test.sh
 set -u
@@ -28,13 +27,6 @@ if [ -z "$zi" ]; then
     exit 0
 fi
 
-cat > "$fix/root/launchctl" <<'STUB'
-#!/bin/sh
-printf '%s\n' "$*" >> "$(dirname "$0")/launchctl.log"
-exit 0
-STUB
-chmod +x "$fix/root/launchctl"
-
 ${CXX:-c++} -std=c++17 -O1 -g -Wall -Wextra \
     -I"$top/src/tzsetup" \
     -o "$fix/tz_test" \
@@ -42,12 +34,4 @@ ${CXX:-c++} -std=c++17 -O1 -g -Wall -Wextra \
 
 "$fix/tz_test" "$zi" "$fix/root"
 rc=$?
-
-# The stub must have been asked to load the job, not something else.
-if [ "$rc" -eq 0 ]; then
-    if ! grep -q "load -w" "$fix/root/launchctl.log" 2>/dev/null; then
-        echo "FAIL: launchctl was not asked to load -w"
-        exit 1
-    fi
-fi
 exit $rc

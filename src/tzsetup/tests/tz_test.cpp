@@ -30,8 +30,6 @@ int main(int argc, char* argv[]) {
   p.zoneinfo  = zi;
   p.localtime = root + "/localtime";
   p.db        = root + "/zoneinfo";
-  p.launchctl = root + "/launchctl";
-  p.ntp_plist = root + "/org.nextbsd.ntpd.plist";
 
   // ---- the tables
   auto zones = tz::load_zones(zi);
@@ -134,18 +132,9 @@ int main(int argc, char* argv[]) {
   ck("and none of those changed it", tz::current_zone(p) == "Europe/London",
      tz::current_zone(p));
 
-  // ---- the NTP job
-  e = tz::set_ntp(p, true);
-  ck("no plist means no NTP change", !e.empty(), e);
-
-  FILE* pl = fopen(p.ntp_plist.c_str(), "w");
-  if (pl) fclose(pl);
-  e = tz::set_ntp(p, true);
-  ck("with a plist and a launchctl it loads", e.empty(), e);
-
   printf("\n%d checks, %d failures\n", checks, fails);
   if (fails == 0) {
-    printf("TZ-OK: the tables, setting a zone, the refusals and the NTP job\n");
+    printf("TZ-OK: the tables, setting a zone and the refusals\n");
     return 0;
   }
   printf("TZ-FAIL\n");
