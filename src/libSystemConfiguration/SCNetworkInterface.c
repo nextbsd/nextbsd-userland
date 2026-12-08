@@ -293,7 +293,9 @@ __SCNetworkInterfaceLocalizedName(CFStringRef type)
 	if (CFEqual(type, kSCNetworkInterfaceTypeEthernet)) {
 		s = "Ethernet";
 	} else if (CFEqual(type, kSCNetworkInterfaceTypeIEEE80211)) {
-		s = "Wi-Fi";
+		/* "WLAN", not the trademark (nextbsd/nextbsd#861): the
+		   name a new wireless service is given. */
+		s = "WLAN";
 	} else if (CFEqual(type, kSCNetworkInterfaceTypeFireWire)) {
 		s = "FireWire";
 	} else if (CFEqual(type, kSCNetworkInterfaceTypeLoopback)) {

@@ -86,7 +86,7 @@ exactly as it did before.
 .Sh RADIOS
 net80211 is
 .Pa Wlan.kext ,
-loaded with the first Wi-Fi driver kext that matches hardware.
+loaded with the first WLAN driver kext that matches hardware.
 It publishes each radio in the IORegistry as an
 .Ql IO80211Controller
 entry, named after the radio
@@ -272,7 +272,7 @@ is closed source; the only piece Apple ever published
 performs the EAP exchange and nothing else \(em no scanning, no association, no
 4-way handshake \(em so there was no seed to build from.
 .Sh CAVEATS
-On a machine with no Wi-Fi hardware,
+On a machine with no WLAN hardware,
 .Pa Wlan.kext
 is never loaded,
 .Va net.wlan.devices
