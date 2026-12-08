@@ -8,9 +8,9 @@
 // WHY THE NTP CHECKBOX IS HERE
 //
 // Setting a time zone and keeping the clock right are one thought. The NTP job
-// ships Disabled, so without this it is off on every fresh install and nothing
-// says so -- and the alternative is telling someone to go and run
-// `launchctl load -w org.nextbsd.ntpd`, which is a worse answer than a
+// ships enabled (nextbsd/nextbsd#854), and this is where someone turns it off
+// or back on -- the alternative is telling them to go and run
+// `launchctl unload -w org.nextbsd.ntpd`, which is a worse answer than a
 // checkbox. Darwin agrees, incidentally: its systemsetup carries -settimezone
 // and -setusingnetworktime side by side.
 //
@@ -202,7 +202,7 @@ int main(int argc, char* argv[]) {
                             ntp_box->Render(),
                             text(""),
                             nbui::hint("The clock is set from the network by"),
-                            nbui::hint("org.nextbsd.ntpd, which ships turned off."),
+                            nbui::hint("org.nextbsd.ntpd, which ships turned on."),
                         }),
                         {{"Space", "toggle"}, {"Enter", "apply"}, {"Esc", "back"}});
   });

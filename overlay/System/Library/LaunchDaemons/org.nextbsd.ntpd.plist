@@ -4,8 +4,6 @@
 <dict>
     <key>Label</key>
     <string>org.nextbsd.ntpd</string>
-    <key>Disabled</key>
-    <true/>
     <key>ProgramArguments</key>
     <array>
         <string>/usr/sbin/ntpd</string>

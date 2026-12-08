@@ -1273,12 +1273,13 @@ else
 fi
 
 # NTP / NFS — the E18 service LaunchDaemons (nextbsd/nextbsd-userland#251,
-# #252) and the client's autofs jobs (nextbsd/nextbsd#537): org.nextbsd.ntpd,
-# .rpcbind, .mountd, .nfsd, .automountd and .autofsd all ship Disabled, so
-# none may be in the job table after boot. Each is then
+# #252) and the client's autofs jobs (nextbsd/nextbsd#537). org.nextbsd.ntpd
+# ships enabled (nextbsd/nextbsd#854), so it must be in the job table after
+# boot; .rpcbind, .mountd, .nfsd, .automountd and .autofsd ship Disabled, so
+# none of them may be. Each of those is then
 # turned on the way dspromote and dsjoin do (load -w), exercised, and turned off
 # (unload -w), which leaves the overrides database saying Disabled, the same
-# as a fresh image. /etc/ntp.conf (when the overlay has not shipped it yet),
+# as a fresh image. ntpd is turned off and on again, and left on. /etc/ntp.conf (when the overlay has not shipped it yet),
 # /etc/exports and an fstab line are written for the duration and removed.
 # The two-VM join is a manual test; here the server is proved by a loopback
 # NFSv4 mount and the client by its -static map and by autofsd standing down
@@ -1288,13 +1289,20 @@ svc_ld=/System/Library/LaunchDaemons
 svc_loaded() { launchctl list 2>/dev/null | awk -v l="$1" '$3 == l { f = 1 } END { exit !f }'; }
 svc_pid() { launchctl list 2>/dev/null | awk -v l="$1" '$3 == l { print $1 }'; }
 svc_fail=""
-for svc_l in org.nextbsd.ntpd org.nextbsd.rpcbind org.nextbsd.mountd org.nextbsd.nfsd org.nextbsd.automountd org.nextbsd.autofsd; do
+for svc_l in org.nextbsd.rpcbind org.nextbsd.mountd org.nextbsd.nfsd org.nextbsd.automountd org.nextbsd.autofsd; do
     if [ ! -f "$svc_ld/$svc_l.plist" ]; then
         svc_fail="$svc_fail $svc_l.plist missing;"
     elif svc_loaded "$svc_l"; then
         svc_fail="$svc_fail $svc_l loaded at boot although Disabled;"
     fi
 done
+if [ ! -f "$svc_ld/org.nextbsd.ntpd.plist" ]; then
+    svc_fail="$svc_fail org.nextbsd.ntpd.plist missing;"
+elif grep -q '<key>Disabled</key>' "$svc_ld/org.nextbsd.ntpd.plist"; then
+    svc_fail="$svc_fail org.nextbsd.ntpd.plist ships Disabled;"
+elif ! svc_loaded org.nextbsd.ntpd; then
+    svc_fail="$svc_fail org.nextbsd.ntpd not loaded at boot although it ships enabled;"
+fi
 [ -x /usr/libexec/nextbsd/nfs-wait-rpcbind ] || svc_fail="$svc_fail nfs-wait-rpcbind missing;"
 [ -x /usr/libexec/nextbsd/autofsd ] || svc_fail="$svc_fail autofsd missing;"
 [ -x /etc/autofs/special_static ] || svc_fail="$svc_fail /etc/autofs/special_static missing;"
@@ -1311,7 +1319,9 @@ else
         ntp_tmpconf=1
         printf 'pool 0.pool.ntp.org iburst\nrestrict default limited kod nomodify notrap noquery nopeer\nrestrict 127.0.0.1\nrestrict ::1\ndriftfile /var/db/ntpd.drift\n# BEGIN directory server (managed by dsjoin and dsleave; do not edit)\n# END directory server\n' > /etc/ntp.conf
     fi
-    launchctl load -w "$svc_ld/org.nextbsd.ntpd.plist"
+    # Loaded at boot; a stand-in ntp.conf is picked up by launchd's next
+    # respawn of ntpd (KeepAlive), which the loop below waits for.
+    svc_loaded org.nextbsd.ntpd || launchctl load -w "$svc_ld/org.nextbsd.ntpd.plist"
     i=0
     while [ "$i" -lt 10 ]; do
         sleep 1; i=$((i + 1))
@@ -1334,11 +1344,15 @@ else
     launchctl unload -w "$svc_ld/org.nextbsd.ntpd.plist"
     sleep 1
     svc_loaded org.nextbsd.ntpd && ntp_fail="${ntp_fail:+$ntp_fail; }org.nextbsd.ntpd still loaded after unload -w"
+    # Back on, as it ships: load -w clears the Disabled override again.
+    launchctl load -w "$svc_ld/org.nextbsd.ntpd.plist"
+    sleep 1
+    svc_loaded org.nextbsd.ntpd || ntp_fail="${ntp_fail:+$ntp_fail; }org.nextbsd.ntpd not loaded after load -w"
     [ -n "$ntp_tmpconf" ] && rm -f /etc/ntp.conf
     if [ -n "$ntp_fail" ]; then
         echo "NTP-FAIL: $ntp_fail"
     else
-        echo "NTP-OK: org.nextbsd.ntpd ran ntpd foreground under launchd (pid $ntp_pid), ntpq -p answered, managed block present${ntp_tmpconf:+ (stand-in ntp.conf)}"
+        echo "NTP-OK: org.nextbsd.ntpd is on at boot and ran ntpd foreground under launchd (pid $ntp_pid), ntpq -p answered, managed block present, off and on again with -w${ntp_tmpconf:+ (stand-in ntp.conf)}"
     fi
 
     # ---- NFS server: the three jobs, the contract exports, a loopback mount.
