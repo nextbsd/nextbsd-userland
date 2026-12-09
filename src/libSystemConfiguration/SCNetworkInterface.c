@@ -28,8 +28,12 @@
 #include <net/if_dl.h>
 #include <net/if_types.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/sockio.h>
+#include <unistd.h>
 
 
 #pragma mark -
@@ -226,20 +230,70 @@ static const char * const __virtualInterfacePrefixes[] = {
 	"wg", "ipsec", "disc", "vmnet",
 };
 
+#define	N_VIRTUAL_PREFIXES \
+	(sizeof(__virtualInterfacePrefixes) / sizeof(__virtualInterfacePrefixes[0]))
+
+/*
+ * A renamed clone keeps its driver's interface group: Server.app's jails
+ * rename their epair ends sjXXXXXXXXa/b (serveradmin/jail.c), and they
+ * are in the "epair" group whatever they are called
+ * (nextbsd/nextbsd#875).
+ */
+static Boolean
+__SCNetworkInterfaceInVirtualGroup(const char *name)
+{
+	struct ifgroupreq	ifgr;
+	struct ifg_req		*g;
+	Boolean			virtual	= FALSE;
+	size_t			len, i;
+	int			s;
+
+	s = socket(AF_LOCAL, SOCK_DGRAM, 0);
+	if (s == -1) {
+		return FALSE;
+	}
+	memset(&ifgr, 0, sizeof(ifgr));
+	strlcpy(ifgr.ifgr_name, name, sizeof(ifgr.ifgr_name));
+	if (ioctl(s, SIOCGIFGROUP, &ifgr) == -1 || ifgr.ifgr_len == 0) {
+		close(s);
+		return FALSE;
+	}
+	len = ifgr.ifgr_len;
+	ifgr.ifgr_groups = calloc(1, len);
+	if (ifgr.ifgr_groups == NULL) {
+		close(s);
+		return FALSE;
+	}
+	if (ioctl(s, SIOCGIFGROUP, &ifgr) == 0) {
+		for (g = ifgr.ifgr_groups;
+		     !virtual && len >= sizeof(*g); g++, len -= sizeof(*g)) {
+			for (i = 0; i < N_VIRTUAL_PREFIXES; i++) {
+				if (strcmp(g->ifgrq_group,
+				    __virtualInterfacePrefixes[i]) == 0) {
+					virtual = TRUE;
+					break;
+				}
+			}
+		}
+	}
+	free(ifgr.ifgr_groups);
+	close(s);
+	return virtual;
+}
+
 static Boolean
 __SCNetworkInterfaceIsVirtual(const char *name)
 {
 	size_t	i;
 
-	for (i = 0; i < (sizeof(__virtualInterfacePrefixes) /
-			 sizeof(__virtualInterfacePrefixes[0])); i++) {
+	for (i = 0; i < N_VIRTUAL_PREFIXES; i++) {
 		const char	*prefix	= __virtualInterfacePrefixes[i];
 
 		if (strncmp(name, prefix, strlen(prefix)) == 0) {
 			return TRUE;
 		}
 	}
-	return FALSE;
+	return __SCNetworkInterfaceInVirtualGroup(name);
 }
 
 /*
