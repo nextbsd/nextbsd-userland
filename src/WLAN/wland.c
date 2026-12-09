@@ -315,6 +315,8 @@ ensure_run_dirs(void)
 	(void)mkdir(WPA_CTRL_DIR, 0700);
 }
 
+static void	publish_state(struct wlan_if *w);
+
 /*
  * Bring one radio all the way up: clone the VAP, admin-up, spawn
  * wpa_supplicant, attach to its control socket.
@@ -384,6 +386,15 @@ bring_up_phy(struct wlan_if *w, const char *phy)
 	w->active = true;
 
 	xlog("WLAN-IF-OK: %s on %s ready", vap, phy);
+	/*
+	 * Say the radio is there, joined to nothing. Until now the AirPort
+	 * key first appeared when wpa_supplicant's state changed, so on a
+	 * machine with no known network in range it never did; the Dock's
+	 * WLAN item, which shows for a radio it can see there, then depended
+	 * on asking "wlan list" once at login, and missed a radio that came
+	 * up a moment later (nextbsd/nextbsd#862).
+	 */
+	publish_state(w);
 	return (true);
 }
 
