@@ -9,6 +9,7 @@
 #include "uart.h"
 #include "child.h"
 #include "iokit_watch.h"
+#include "ngstack.h"
 
 #include <sys/types.h>
 #include <sys/sysctl.h>
@@ -233,6 +234,13 @@ start_all(void *arg)
 	int i;
 
 	(void)arg;
+	/*
+	 * btuart makes a netgraph node, and no kext has matched this
+	 * hardware to bring netgraph in: load the stack first, or btuart
+	 * fails ("cannot create netgraph node") until it is given up on.
+	 */
+	if (ngstack_load() < 0)
+		xlog("the netgraph stack did not load; btuart may fail");
 	for (i = 0; i < BTUART_MAX_UNITS; i++)
 		if (g_uarts[i].used)
 			spawn(&g_uarts[i]);

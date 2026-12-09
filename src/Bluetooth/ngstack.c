@@ -94,6 +94,8 @@ ngstack_load(void)
 {
 	/* NgSocket first: NgBtsocket's nodes are reached through it. */
 	(void)load_one(NGSTACK_KEXT_SOCKET);
+	/* NgUbt brought NgHCI with it; a UART controller has no NgUbt. */
+	(void)load_one(NGSTACK_KEXT_HCI);
 	(void)load_one(NGSTACK_KEXT_L2CAP);
 	(void)load_one(NGSTACK_KEXT_BTSOCKET);
 
