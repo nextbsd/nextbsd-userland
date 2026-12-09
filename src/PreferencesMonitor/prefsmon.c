@@ -67,7 +67,9 @@
 #include <SystemConfiguration/SCPrivate.h>
 #include <SystemConfiguration/SCSchemaDefinitions.h>
 #include <dispatch/dispatch.h>
+#include <net/if.h>
 
+#include <ctype.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -231,6 +233,106 @@ is_auto_configured(SCNetworkInterfaceRef interface)
 }
 
 /*
+ * Server.app's jail ends, named by serveradmin/jail.c's epair_names():
+ * "sj", eight hex digits, then "a" or "b". Before nextbsd/nextbsd#875
+ * libSystemConfiguration took them for Ethernet ports, and each one got a
+ * service ("Ethernet 2", "Ethernet 3", ...) that outlived its jail.
+ */
+static bool
+is_jail_epair(CFStringRef name)
+{
+	char buf[IFNAMSIZ];
+	size_t i;
+
+	if (name == NULL || !CFStringGetCString(name, buf, sizeof(buf),
+	    kCFStringEncodingUTF8) || strlen(buf) != 11 ||
+	    strncmp(buf, "sj", 2) != 0 || (buf[10] != 'a' && buf[10] != 'b'))
+		return (false);
+	for (i = 2; i < 10; i++)
+		if (!isxdigit((unsigned char)buf[i]))
+			return (false);
+	return (true);
+}
+
+/* The service's Interface entity keeps a copy of the old name too. */
+static void
+rename_interface_entity(SCNetworkServiceRef service)
+{
+	CFStringRef path, old;
+	CFDictionaryRef entity;
+	CFMutableDictionaryRef copy;
+
+	path = CFStringCreateWithFormat(NULL, NULL,
+	    CFSTR("/NetworkServices/%@/%@"),
+	    SCNetworkServiceGetServiceID(service), kSCEntNetInterface);
+	entity = SCPreferencesPathGetValue(g_prefs, path);
+	if (entity != NULL && CFGetTypeID(entity) == CFDictionaryGetTypeID()) {
+		old = CFDictionaryGetValue(entity, kSCPropUserDefinedName);
+		if (old != NULL && CFEqual(old, CFSTR("Wi-Fi"))) {
+			copy = CFDictionaryCreateMutableCopy(NULL, 0, entity);
+			CFDictionarySetValue(copy, kSCPropUserDefinedName,
+			    CFSTR("WLAN"));
+			(void)SCPreferencesPathSetValue(g_prefs, path, copy);
+			CFRelease(copy);
+		}
+	}
+	CFRelease(path);
+}
+
+/*
+ * Tidy services an older release made: remove the jail ends' services
+ * (nextbsd/nextbsd#875), and rename a wireless service still called
+ * "Wi-Fi", the name new ones had before nextbsd/nextbsd#861, to "WLAN"
+ * (nextbsd/nextbsd#876). Returns whether anything changed.
+ */
+static bool
+tidy_services(SCNetworkSetRef set)
+{
+	CFArrayRef services;
+	CFIndex i, n;
+	bool changed = false;
+	char buf[64];
+
+	services = SCNetworkSetCopyServices(set);
+	n = (services != NULL) ? CFArrayGetCount(services) : 0;
+	for (i = 0; i < n; i++) {
+		SCNetworkServiceRef service;
+		SCNetworkInterfaceRef interface;
+		CFStringRef bsd, type, name;
+
+		service = CFArrayGetValueAtIndex(services, i);
+		interface = SCNetworkServiceGetInterface(service);
+		if (interface == NULL)
+			continue;
+		bsd = SCNetworkInterfaceGetBSDName(interface);
+		type = SCNetworkInterfaceGetInterfaceType(interface);
+		if (is_jail_epair(bsd)) {
+			if (SCNetworkSetRemoveService(set, service) &&
+			    SCNetworkServiceRemove(service)) {
+				CFDictionaryRemoveValue(g_known, bsd);
+				changed = true;
+				xlog("%s: a jail's interface, removed its service",
+				    cf_cstr(bsd, buf, sizeof(buf)));
+			}
+			continue;
+		}
+		name = SCNetworkServiceGetName(service);
+		if (type != NULL &&
+		    CFEqual(type, kSCNetworkInterfaceTypeIEEE80211) &&
+		    name != NULL && CFEqual(name, CFSTR("Wi-Fi")) &&
+		    SCNetworkServiceSetName(service, CFSTR("WLAN"))) {
+			rename_interface_entity(service);
+			changed = true;
+			xlog("%s: renamed the Wi-Fi service WLAN",
+			    cf_cstr(bsd, buf, sizeof(buf)));
+		}
+	}
+	if (services != NULL)
+		CFRelease(services);
+	return (changed);
+}
+
+/*
  * Create or complete the network configuration: establishNewPreferences()
  * for a machine with no current set, updateInterfaceList() for an interface
  * this machine has not seen. An interface whose service was deleted stays
@@ -273,6 +375,11 @@ establish_configuration(void)
 			    SCErrorString(SCError()));
 			goto done;
 		}
+	}
+
+	if (!first_boot && tidy_services(set)) {
+		updated = true;
+		known_dirty = true;
 	}
 
 	/*
