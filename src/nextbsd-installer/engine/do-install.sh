@@ -1161,7 +1161,7 @@ if [ "$LAYOUT" = mbr-fat ] || [ "$PAYLOAD" = firmware ]; then
 		    sed -e 's/[[:space:]]*vfs\.root\.mountfrom=[^[:space:]]*//g' \
 		        -e 's/[[:space:]]*vfs\.mountroot\.timeout=[^[:space:]]*//g')
 	fi
-	[ -n "$OLDCMD" ] || OLDCMD="FreeBSD: -v"
+	[ -n "$OLDCMD" ] || OLDCMD="FreeBSD: -M"	# quiet, as the medium (nextbsd/nextbsd#865)
 	run sh -c "printf '%s %s\\n' '$OLDCMD' '$ROOTARG' > '$BOOTMNT/cmdline.txt'"
 	fi
 
