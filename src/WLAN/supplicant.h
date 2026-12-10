@@ -154,6 +154,26 @@ int	supplicant_connect_eap(struct supplicant *s, const char *ssid,
 bool	supplicant_eap_autojoin_held(const struct supplicant *s);
 void	supplicant_eap_autojoin_release(struct supplicant *s);
 
+/*
+ * The latest join (nextbsd/nextbsd#888): every supplicant_connect and
+ * supplicant_connect_eap starts one and bumps its generation; the events say
+ * how it ended. supplicant_join_tick() ends one that has gone on too long, and
+ * supplicant_join_take_settled() hands each ending to the caller once, with the
+ * generation it belongs to.
+ */
+void	supplicant_join_get(const struct supplicant *s, uint32_t *generation,
+	    wlan_join_t *result, char *ssid, size_t ssid_sz);
+void	supplicant_join_tick(struct supplicant *s);
+bool	supplicant_join_take_settled(struct supplicant *s, uint32_t *generation,
+	    wlan_join_t *result);
+
+/*
+ * Whether the latest scan saw `ssid`, and if so whether it is secured. A
+ * network seen both ways counts as open only if every sighting is open.
+ */
+bool	supplicant_scan_secured(const struct supplicant *s, const char *ssid,
+	    bool *secured);
+
 /* Disassociate and drop the network block. */
 int	supplicant_disconnect(struct supplicant *s);
 

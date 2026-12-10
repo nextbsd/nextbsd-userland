@@ -106,7 +106,24 @@ typedef enum {
 	wlan_status_no_trust_anchor_e		= 9,	/* no CA and no name */
 	wlan_status_ca_bundle_missing_e		= 10,	/* name given, no bundle */
 	wlan_status_credential_file_e		= 11,	/* unusable cert/key/pin */
-	wlan_status_key_file_insecure_e		= 12	/* key readable by others */
+	wlan_status_key_file_insecure_e		= 12,	/* key readable by others */
+	wlan_status_passphrase_required_e	= 13	/* secured, none given or saved */
 } wlan_status_t;
+
+/*
+ * How the latest join on an interface ended, for wlan_join_result
+ * (nextbsd/nextbsd#888). A join is any association wland starts: one asked
+ * for with wlan_connect / wlan_connect_eap, or an autojoin.
+ */
+typedef enum {
+	wlan_join_none_e		= 0,	/* none since wland started */
+	wlan_join_pending_e		= 1,	/* still trying */
+	wlan_join_connected_e		= 2,	/* keyed */
+	wlan_join_wrong_key_e		= 3,	/* passphrase rejected */
+	wlan_join_auth_failed_e		= 4,	/* 802.1X credentials refused */
+	wlan_join_not_found_e		= 5,	/* network not in range */
+	wlan_join_failed_e		= 6,	/* refused for another reason */
+	wlan_join_timed_out_e		= 7	/* no outcome in time */
+} wlan_join_t;
 
 #endif /* _WLAN_MIG_TYPES_H */

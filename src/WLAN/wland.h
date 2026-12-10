@@ -27,7 +27,27 @@ struct wlan_if {
 	char			vap[IF_NAMESIZE];	/* wlan0 */
 	pid_t			supplicant_pid;		/* our wpa_supplicant */
 	struct supplicant	*supp;			/* NULL until attached */
+
+	/*
+	 * A network asked for by name is remembered only once the join has
+	 * succeeded (nextbsd/nextbsd#888): a wrong passphrase must not replace
+	 * the one saved. save_generation is the join this belongs to.
+	 */
+	bool			save_pending;
+	uint32_t		save_generation;
+	char			save_ssid[WLAN_SSID_MAX + 1];
+	char			save_psk[WLAN_PSK_MAX + 1];
+	struct eap_config	save_eap;		/* type 0: not 802.1X */
+
+	/*
+	 * The network wlan_disconnect left: autojoin skips it until a connect
+	 * asks for a network again (nextbsd/nextbsd#888). Empty: none.
+	 */
+	char			held_ssid[WLAN_SSID_MAX + 1];
 };
+
+/* Forget a pending save, wiping the credentials it held. */
+void	wland_save_clear(struct wlan_if *w);
 
 /* Daemon shutdown flag, set by the signal handler. */
 extern volatile sig_atomic_t	wland_got_term;

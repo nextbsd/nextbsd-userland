@@ -118,6 +118,6 @@ int	known_net_forget(const char *ssid);
  * Returns false when nothing known is in range.
  */
 bool	known_net_pick(const struct scan_entry *scan, int scan_n,
-	    struct known_net *out, bool skip_enterprise);
+	    struct known_net *out, bool skip_enterprise, const char *skip_ssid);
 
 #endif /* _WLAND_AIRPORT_H_ */

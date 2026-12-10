@@ -48,6 +48,7 @@ type wlan_eap_name	= array[256] of char ctype: WLANEAPName;
 type wlan_eap_secret	= array[256] of char ctype: WLANEAPSecret;
 type wlan_eap_path	= array[1024] of char ctype: WLANEAPPath;
 type wlan_ttls_inner	= MACH_MSG_TYPE_INTEGER_32 ctype: wlan_ttls_inner_t;
+type wlan_join_code	= MACH_MSG_TYPE_INTEGER_32 ctype: wlan_join_t;
 
 /*
  * wlan_if_count / wlan_if_name — enumerate the WLAN interfaces wland owns.
@@ -189,4 +190,22 @@ routine wlan_connect_eap(
 	key_passphrase		: wlan_eap_secret;
 	no_verify_server	: boolean_t;
 	out status		: wlan_status_code
+);
+
+/*
+ * wlan_join_result — how the latest join on `name` ended (nextbsd/nextbsd#888).
+ * wlan_connect only REQUESTS a join; a caller that wants the outcome reads the
+ * generation right after it, then polls until the result is no longer pending.
+ * A newer generation means another join (an autojoin, or another client) has
+ * replaced that one. wrong_key is the network rejecting the passphrase: the
+ * 4-way handshake (or SAE) failed. A network asked for by name is remembered
+ * only once its join has succeeded.
+ */
+routine wlan_join_result(
+	server		: mach_port_t;
+	name		: wlan_ifname;
+	out generation	: wlan_generation;
+	out result	: wlan_join_code;
+	out ssid	: wlan_ssid;
+	out status	: wlan_status_code
 );

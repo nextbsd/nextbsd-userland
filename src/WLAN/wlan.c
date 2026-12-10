@@ -65,6 +65,17 @@
 #define	SCAN_POLL_USEC		(200 * 1000)
 #define	SCAN_TIMEOUT_SEC	15
 
+/*
+ * connect -w: how often to ask how the join went, and for how long. wland
+ * itself gives up on a join after 45 seconds (nextbsd/nextbsd#888).
+ */
+#define	JOIN_POLL_USEC		(250 * 1000)
+#define	JOIN_WAIT_SEC		60
+
+/* connect -w exit statuses, for scripts and the desktop. */
+#define	EXIT_JOIN_REFUSED	2	/* wrong passphrase or credentials */
+#define	EXIT_JOIN_NOT_FOUND	3	/* the network is not in range */
+
 static const char *progname = "wlan";
 
 static const char *
@@ -130,8 +141,29 @@ status_str(wlan_status_t s)
 	case wlan_status_key_file_insecure_e:
 		return ("the private key file is group- or world-readable; "
 		    "chmod 600 it");
+	case wlan_status_passphrase_required_e:
+		return ("this network is secured and not remembered; give its "
+		    "passphrase");
 	default:
 		return ("internal error");
+	}
+}
+
+/* How a join ended, as `wlan status` and `connect -w` say it. */
+static const char *
+join_str(wlan_join_t r)
+{
+	switch (r) {
+	case wlan_join_pending_e:	return ("still joining");
+	case wlan_join_connected_e:	return ("connected");
+	case wlan_join_wrong_key_e:	return ("the passphrase is incorrect");
+	case wlan_join_auth_failed_e:
+		return ("the network refused the username, password or "
+		    "certificate (802.1X); see /var/log/wland.stderr");
+	case wlan_join_not_found_e:	return ("the network is not in range");
+	case wlan_join_failed_e:	return ("the network refused the join");
+	case wlan_join_timed_out_e:	return ("no answer from the network");
+	default:			return ("?");
 	}
 }
 
@@ -346,6 +378,19 @@ cmd_status(mach_port_t svc, const char *ifarg)
 	 * is UP at association, but DHCP is deliberately held until the 4-way
 	 * handshake completes. "associated" is not "ready".
 	 */
+	/* How the latest join went: "connected" alone says nothing new. */
+	{
+		WLANSSID jssid;
+		wlan_join_t jr;
+		uint32_t gen;
+
+		if (wlan_join_result(svc, name, &gen, &jr, jssid, &st) ==
+		    KERN_SUCCESS && st == wlan_status_success_e &&
+		    jr != wlan_join_none_e && jr != wlan_join_connected_e)
+			(void)printf("last join: '%s': %s\n", jssid,
+			    join_str(jr));
+	}
+
 	if (state == wlan_state_associated_e)
 		(void)printf("\nnote: associated but NOT yet keyed — DHCP is "
 		    "held until the 4-way handshake completes.\n");
@@ -353,9 +398,72 @@ cmd_status(mach_port_t svc, const char *ifarg)
 	return (0);
 }
 
+/*
+ * connect -w: wait until the join just requested has ended, and say how. The
+ * generation read right after wlan_connect is this join's; a newer one means
+ * another join replaced it.
+ */
+static int
+wait_join(mach_port_t svc, const WLANInterfaceName name, const char *ssid)
+{
+	WLANInterfaceName ifname;
+	WLANSSID jssid;
+	wlan_join_t jr;
+	wlan_status_t st;
+	uint32_t gen, mine;
+	int waited = 0;
+
+	(void)memcpy(ifname, name, sizeof(ifname));
+	if (wlan_join_result(svc, ifname, &mine, &jr, jssid, &st) !=
+	    KERN_SUCCESS || st != wlan_status_success_e) {
+		(void)fprintf(stderr, "%s: wland cannot say how the join went "
+		    "(is it older than this wlan?)\n", progname);
+		return (1);
+	}
+	for (;;) {
+		if (jr != wlan_join_pending_e)
+			break;
+		if (waited >= JOIN_WAIT_SEC * 1000000) {
+			jr = wlan_join_timed_out_e;
+			break;
+		}
+		(void)usleep(JOIN_POLL_USEC);
+		waited += JOIN_POLL_USEC;
+		if (wlan_join_result(svc, ifname, &gen, &jr, jssid, &st) !=
+		    KERN_SUCCESS || st != wlan_status_success_e) {
+			(void)fprintf(stderr, "%s: lost wland while joining\n",
+			    progname);
+			return (1);
+		}
+		if (gen != mine) {
+			(void)fprintf(stderr, "%s: connect: another join "
+			    "replaced this one\n", progname);
+			return (1);
+		}
+	}
+	switch (jr) {
+	case wlan_join_connected_e:
+		(void)printf("connected to '%s' on %s\n", ssid, name);
+		return (0);
+	case wlan_join_wrong_key_e:
+	case wlan_join_auth_failed_e:
+		(void)fprintf(stderr, "%s: connect: '%s': %s\n", progname,
+		    ssid, join_str(jr));
+		return (EXIT_JOIN_REFUSED);
+	case wlan_join_not_found_e:
+		(void)fprintf(stderr, "%s: connect: '%s': %s\n", progname,
+		    ssid, join_str(jr));
+		return (EXIT_JOIN_NOT_FOUND);
+	default:
+		(void)fprintf(stderr, "%s: connect: '%s': %s\n", progname,
+		    ssid, join_str(jr));
+		return (1);
+	}
+}
+
 static int
 cmd_connect(mach_port_t svc, const char *ifarg, const char *ssid,
-    const char *pass)
+    const char *pass, bool wait)
 {
 	WLANInterfaceName name;
 	WLANSSID cf_ssid;
@@ -375,11 +483,15 @@ cmd_connect(mach_port_t svc, const char *ifarg, const char *ssid,
 		(void)fprintf(stderr, "%s: RPC failed\n", progname);
 		return (1);
 	}
+	explicit_bzero(cf_psk, sizeof(cf_psk));
 	if (st != wlan_status_success_e) {
 		(void)fprintf(stderr, "%s: connect: %s\n", progname,
 		    status_str(st));
-		return (1);
+		return (st == wlan_status_passphrase_required_e ?
+		    EXIT_JOIN_REFUSED : 1);
 	}
+	if (wait)
+		return (wait_join(svc, name, ssid));
 	(void)printf("associating with '%s' on %s...\n", ssid, name);
 	(void)printf("(run `%s status` to watch; DHCP starts once the 4-way "
 	    "handshake completes)\n", progname);
@@ -508,7 +620,7 @@ static const struct option eap_longopts[] = {
  * program name, so an SSID beginning with '-' is not taken for an option.
  */
 static int
-cmd_connect_eap(mach_port_t svc, int argc, char **argv)
+cmd_connect_eap(mach_port_t svc, int argc, char **argv, bool wait)
 {
 	struct eap_args a;
 	WLANInterfaceName name;
@@ -660,6 +772,10 @@ cmd_connect_eap(mach_port_t svc, int argc, char **argv)
 		    status_str(st));
 		goto out;
 	}
+	if (wait) {
+		explicit_bzero(&a, sizeof(a));
+		return (wait_join(svc, name, ssid));
+	}
 	(void)printf("associating with '%s' on %s (802.1X)...\n", ssid, name);
 	(void)printf("(run `%s status` to watch; authentication errors are in "
 	    "/var/log/wland.stderr)\n", progname);
@@ -694,8 +810,8 @@ usage(void)
 	    "usage: %s list\n"
 	    "       %s scan [<interface>]\n"
 	    "       %s status [<interface>]\n"
-	    "       %s connect <ssid> [passphrase] [<interface>]\n"
-	    "       %s connect <ssid> --eap peap|ttls|tls --user <name>\n"
+	    "       %s connect [-w] <ssid> [passphrase] [<interface>]\n"
+	    "       %s connect [-w] <ssid> --eap peap|ttls|tls --user <name>\n"
 	    "            [--password <password>] [--anonymous-identity <name>]\n"
 	    "            [--ttls-inner mschapv2|pap|chap]\n"
 	    "            [--ca-cert <path>|hash://server/sha256/<hex>]\n"
@@ -740,8 +856,17 @@ main(int argc, char **argv)
 	if (strcmp(cmd, "disconnect") == 0)
 		return (cmd_disconnect(svc, argc > 2 ? argv[2] : NULL));
 	if (strcmp(cmd, "connect") == 0) {
+		bool wait = false;
 		int i;
 
+		/* -w: wait for the outcome (nextbsd/nextbsd#888). */
+		if (argc > 2 && (strcmp(argv[2], "-w") == 0 ||
+		    strcmp(argv[2], "--wait") == 0)) {
+			wait = true;
+			argv[2] = argv[1];
+			argv++;
+			argc--;
+		}
 		if (argc < 3)
 			usage();
 		/*
@@ -750,10 +875,11 @@ main(int argc, char **argv)
 		 */
 		for (i = 3; i < argc; i++) {
 			if (strcmp(argv[i], "--eap") == 0)
-				return (cmd_connect_eap(svc, argc - 2, argv + 2));
+				return (cmd_connect_eap(svc, argc - 2, argv + 2,
+				    wait));
 		}
 		return (cmd_connect(svc, argc > 4 ? argv[4] : NULL, argv[2],
-		    argc > 3 ? argv[3] : NULL));
+		    argc > 3 ? argv[3] : NULL, wait));
 	}
 
 	usage();

@@ -33,6 +33,16 @@
 #define	EAP_HOLD_MIN_SEC	300
 #define	EAP_HOLD_MAX_SEC	3600
 
+/*
+ * A join with no outcome after this long has failed (nextbsd/nextbsd#888). A
+ * wrong passphrase is reported well before: wpa_supplicant gives up on the
+ * 4-way handshake within about ten seconds.
+ */
+#define	JOIN_TIMEOUT_SEC	45
+/* "Not found" needs this many sweeps without the network, and this long. */
+#define	JOIN_NOT_FOUND_SWEEPS	2
+#define	JOIN_NOT_FOUND_SEC	8
+
 struct supplicant {
 	char			ifname[IF_NAMESIZE];
 	struct wpa_ctrl		*cmd;
@@ -52,6 +62,16 @@ struct supplicant {
 	time_t			eap_hold_until;	/* no enterprise autojoin */
 
 	struct assoc_state	state;
+
+	/* The latest join (supplicant_join_get). */
+	uint32_t		join_generation;
+	wlan_join_t		join_result;
+	char			join_ssid[WLAN_SSID_MAX + 1];
+	time_t			join_started;
+	int			join_not_found;	/* sweeps without it */
+	bool			join_psk;	/* with a passphrase */
+	bool			join_eap;	/* 802.1X */
+	bool			join_settled;	/* ended, not yet taken */
 };
 
 static void
@@ -323,6 +343,124 @@ supplicant_autojoin_take(struct supplicant *s)
 	return (ready);
 }
 
+static const char *
+join_name(wlan_join_t r)
+{
+	switch (r) {
+	case wlan_join_connected_e:	return ("connected");
+	case wlan_join_wrong_key_e:	return ("the passphrase was rejected");
+	case wlan_join_auth_failed_e:	return ("802.1X authentication failed");
+	case wlan_join_not_found_e:	return ("the network is not in range");
+	case wlan_join_failed_e:	return ("the network refused the join");
+	case wlan_join_timed_out_e:	return ("no outcome in time");
+	default:			return ("?");
+	}
+}
+
+/* A join has started: the network block for `ssid` is selected. */
+static void
+join_begin(struct supplicant *s, const char *ssid, bool psk, bool eap)
+{
+	s->join_generation++;
+	s->join_result = wlan_join_pending_e;
+	(void)strlcpy(s->join_ssid, ssid, sizeof(s->join_ssid));
+	s->join_started = time(NULL);
+	s->join_not_found = 0;
+	s->join_psk = psk;
+	s->join_eap = eap;
+	s->join_settled = false;
+}
+
+/* The pending join ended. Only the first outcome counts. */
+static void
+join_end(struct supplicant *s, wlan_join_t result)
+{
+	if (s->join_result != wlan_join_pending_e)
+		return;
+	s->join_result = result;
+	s->join_settled = true;
+	xlog("%s: join %u ('%s'): %s", s->ifname, s->join_generation,
+	    s->join_ssid, join_name(result));
+}
+
+/*
+ * CTRL-EVENT-SSID-TEMP-DISABLED: wpa_supplicant has given up on the network
+ * for a while, and says why in reason=. WRONG_KEY is the 4-way handshake
+ * failing, which only a wrong passphrase causes; AUTH_FAILED with a passphrase
+ * is SAE (WPA3) refusing it.
+ */
+static wlan_join_t
+temp_disabled_result(const struct supplicant *s, const char *ev)
+{
+	const char *reason = strstr(ev, " reason=");
+
+	if (reason == NULL)
+		return (wlan_join_failed_e);
+	reason += 8;
+	if (strncmp(reason, "WRONG_KEY", 9) == 0)
+		return (s->join_eap ? wlan_join_auth_failed_e :
+		    wlan_join_wrong_key_e);
+	if (strncmp(reason, "AUTH_FAILED", 11) == 0) {
+		if (s->join_eap)
+			return (wlan_join_auth_failed_e);
+		if (s->join_psk)
+			return (wlan_join_wrong_key_e);
+	}
+	if (strncmp(reason, "EAP_AUTH_FAILED", 15) == 0)
+		return (wlan_join_auth_failed_e);
+	return (wlan_join_failed_e);
+}
+
+void
+supplicant_join_get(const struct supplicant *s, uint32_t *generation,
+    wlan_join_t *result, char *ssid, size_t ssid_sz)
+{
+	*generation = (s != NULL) ? s->join_generation : 0;
+	*result = (s != NULL) ? s->join_result : wlan_join_none_e;
+	if (ssid != NULL && ssid_sz > 0)
+		(void)strlcpy(ssid, s != NULL ? s->join_ssid : "", ssid_sz);
+}
+
+void
+supplicant_join_tick(struct supplicant *s)
+{
+	if (s != NULL && s->join_result == wlan_join_pending_e &&
+	    time(NULL) - s->join_started >= JOIN_TIMEOUT_SEC)
+		join_end(s, wlan_join_timed_out_e);
+}
+
+bool
+supplicant_join_take_settled(struct supplicant *s, uint32_t *generation,
+    wlan_join_t *result)
+{
+	if (s == NULL || !s->join_settled)
+		return (false);
+	s->join_settled = false;
+	*generation = s->join_generation;
+	*result = s->join_result;
+	return (true);
+}
+
+bool
+supplicant_scan_secured(const struct supplicant *s, const char *ssid,
+    bool *secured)
+{
+	bool found = false;
+	int i;
+
+	*secured = false;
+	if (s == NULL || ssid == NULL)
+		return (false);
+	for (i = 0; i < s->scan_n; i++) {
+		if (strcmp(s->scan[i].ssid, ssid) != 0)
+			continue;
+		found = true;
+		if (s->scan[i].security != wlan_security_open_e)
+			*secured = true;
+	}
+	return (found);
+}
+
 /*
  * Replace whatever network block exists with a new, empty one. Returns its id,
  * or -1.
@@ -405,6 +543,7 @@ supplicant_connect(struct supplicant *s, const char *ssid, const char *psk)
 	}
 
 	s->net_id = id;
+	join_begin(s, ssid, psk != NULL && psk[0] != '\0', false);
 	xlog("%s: associating with '%s' (%s)", s->ifname, ssid,
 	    (psk != NULL && psk[0] != '\0') ? "PSK" : "open");
 	return (0);
@@ -670,6 +809,7 @@ supplicant_connect_eap(struct supplicant *s, const char *ssid,
 	}
 
 	s->net_id = id;
+	join_begin(s, ssid, false, true);
 	xlog("%s: associating with '%s' (802.1X EAP-%s)", s->ifname, ssid,
 	    eap_method_name(c->type));
 	return (0);
@@ -728,6 +868,7 @@ supplicant_disconnect(struct supplicant *s)
 	if (s == NULL)
 		return (-1);
 	s->autojoin_armed = false;
+	join_end(s, wlan_join_failed_e);	/* a join still trying is over */
 	(void)wpa_ctrl_ok(s->cmd, "DISCONNECT");
 	(void)wpa_ctrl_ok(s->cmd, "REMOVE_NETWORK all");
 	s->net_id = -1;
@@ -832,6 +973,7 @@ supplicant_pump_events(struct supplicant *s)
 			    s->ifname);
 			(void)supplicant_refresh_state(s);
 			supplicant_eap_autojoin_release(s);
+			join_end(s, wlan_join_connected_e);
 			changed = true;
 		} else if (strncmp(ev, "CTRL-EVENT-EAP-STARTED", 22) == 0) {
 			s->eap_attempt_failed = false;
@@ -845,11 +987,13 @@ supplicant_pump_events(struct supplicant *s)
 			xlog("%s: 802.1X server certificate rejected: %s",
 			    s->ifname, ev);
 			note_eap_failure(s);
+			join_end(s, wlan_join_auth_failed_e);
 		} else if (strncmp(ev, "CTRL-EVENT-EAP-FAILURE", 22) == 0) {
 			xlog("%s: 802.1X authentication failed (wrong username "
 			    "or password, or the server refused them): %s",
 			    s->ifname, ev);
 			note_eap_failure(s);
+			join_end(s, wlan_join_auth_failed_e);
 			(void)supplicant_refresh_state(s);
 			changed = true;
 		} else if (strncmp(ev, "CTRL-EVENT-DISCONNECTED", 23) == 0) {
@@ -884,8 +1028,20 @@ supplicant_pump_events(struct supplicant *s)
 			xlog("%s: SSID temporarily disabled — authentication "
 			    "is failing (wrong passphrase?): %s",
 			    s->ifname, ev);
+			join_end(s, temp_disabled_result(s, ev));
 			(void)supplicant_refresh_state(s);
 			changed = true;
+		} else if (strncmp(ev, "CTRL-EVENT-NETWORK-NOT-FOUND", 28)
+		    == 0) {
+			/*
+			 * A sweep finished without the selected network. One
+			 * can miss it (a passive channel); several over a few
+			 * seconds mean it is not there.
+			 */
+			if (s->join_result == wlan_join_pending_e &&
+			    ++s->join_not_found >= JOIN_NOT_FOUND_SWEEPS &&
+			    time(NULL) - s->join_started >= JOIN_NOT_FOUND_SEC)
+				join_end(s, wlan_join_not_found_e);
 		} else if (strncmp(ev, "CTRL-EVENT-TERMINATING", 22) == 0) {
 			xlog("%s: wpa_supplicant is terminating", s->ifname);
 			changed = true;

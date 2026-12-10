@@ -639,7 +639,7 @@ known_net_forget(const char *ssid)
 
 bool
 known_net_pick(const struct scan_entry *scan, int scan_n, struct known_net *out,
-    bool skip_enterprise)
+    bool skip_enterprise, const char *skip_ssid)
 {
 	struct known_net kn;
 	int i, best = -1, best_rssi = -1000;
@@ -658,6 +658,9 @@ known_net_pick(const struct scan_entry *scan, int scan_n, struct known_net *out,
 	 */
 	for (i = 0; i < scan_n; i++) {
 		if (scan[i].ssid[0] == '\0')
+			continue;
+		/* Disconnected from on purpose: left alone until asked for. */
+		if (skip_ssid != NULL && strcmp(scan[i].ssid, skip_ssid) == 0)
 			continue;
 		if (!known_net_find(scan[i].ssid, &kn))
 			continue;

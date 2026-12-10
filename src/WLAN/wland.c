@@ -398,6 +398,53 @@ bring_up_phy(struct wlan_if *w, const char *phy)
 	return (true);
 }
 
+void
+wland_save_clear(struct wlan_if *w)
+{
+	w->save_pending = false;
+	explicit_bzero(w->save_psk, sizeof(w->save_psk));
+	explicit_bzero(&w->save_eap, sizeof(w->save_eap));
+}
+
+/*
+ * A join ended (nextbsd/nextbsd#888). If it was one asked for by name, save the
+ * network now that it worked; if it failed, drop it, so the interface does not
+ * keep trying a wrong passphrase and autojoin can go back to a network it
+ * knows. Called with the lock held, after events and on the 1s tick.
+ */
+static void
+join_settle(struct wlan_if *w)
+{
+	uint32_t gen;
+	wlan_join_t result;
+
+	supplicant_join_tick(w->supp);
+	if (!supplicant_join_take_settled(w->supp, &gen, &result))
+		return;
+	if (!w->save_pending)
+		return;
+	if (w->save_generation != gen) {
+		wland_save_clear(w);		/* another join replaced it */
+		return;
+	}
+	if (result == wlan_join_connected_e) {
+		if (w->save_eap.type != 0)
+			(void)known_net_save_eap(w->save_ssid, &w->save_eap,
+			    true);
+		else
+			(void)known_net_save(w->save_ssid, w->save_psk, true);
+	} else {
+		xlog("%s: '%s' not remembered: the join failed", w->vap,
+		    w->save_ssid);
+		wland_save_clear(w);
+		(void)supplicant_disconnect(w->supp);
+		publish_state(w);
+		/* Look for a known network at the next autojoin. */
+		return;
+	}
+	wland_save_clear(w);
+}
+
 /* Publish the current association state for one interface. */
 static void
 publish_state(struct wlan_if *w)
@@ -468,7 +515,7 @@ autojoin_pick(struct wlan_if *w)
 		(void)supplicant_scan_get(w->supp, i, &scan[i]);
 
 	if (!known_net_pick(scan, n, &kn,
-	    supplicant_eap_autojoin_held(w->supp)))
+	    supplicant_eap_autojoin_held(w->supp), w->held_ssid))
 		return;				/* nothing known in range */
 
 	/* An enterprise network is rebuilt from its AuthenticationProperties. */
@@ -577,6 +624,8 @@ release_departed_phys(void)
 		}
 		supplicant_detach(w->supp);
 		w->supp = NULL;
+		wland_save_clear(w);
+		w->held_ssid[0] = '\0';
 		w->supplicant_pid = -1;
 		w->phy[0] = '\0';
 		w->vap[0] = '\0';
@@ -742,6 +791,7 @@ main(int argc, char **argv)
 					continue;
 				if (supplicant_pump_events(w[i]->supp))
 					publish_state(w[i]);
+				join_settle(w[i]);
 				if (supplicant_autojoin_take(w[i]->supp))
 					autojoin_pick(w[i]);
 			}
@@ -793,6 +843,13 @@ main(int argc, char **argv)
 			release_departed_phys();
 		if (matched)
 			failed = adopt_phys();
+
+		wland_lock();
+		for (i = 0; i < WLAN_MAX_PHY; i++) {
+			if (g_ifs[i].active && g_ifs[i].supp != NULL)
+				join_settle(&g_ifs[i]);
+		}
+		wland_unlock();
 
 		if (now - last_autojoin >= AUTOJOIN_INTERVAL_SEC) {
 			last_autojoin = now;
