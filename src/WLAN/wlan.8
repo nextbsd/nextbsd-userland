@@ -21,11 +21,15 @@
 .Cm status
 .Op Ar interface
 .Nm
-.Cm connect Ar ssid
+.Cm connect
+.Op Fl w
+.Ar ssid
 .Op Ar passphrase
 .Op Ar interface
 .Nm
-.Cm connect Ar ssid
+.Cm connect
+.Op Fl w
+.Ar ssid
 .Fl -eap Cm peap | ttls | tls
 .Fl -user Ar name
 .Op Fl -password Ar password
@@ -97,6 +101,10 @@ If the scan fails,
 says so on standard error and exits 1.
 .It Cm status Op Ar interface
 Print the current association: state, SSID, BSSID, signal, channel, security.
+When the latest join did not succeed, a
+.Ql last join:
+line says which network and why, for example
+.Ql the passphrase is incorrect .
 .Pp
 Pay attention to the difference between
 .Ql associated
@@ -107,27 +115,44 @@ See
 below \(em it is the single most confusing thing about 802.11, and it is almost
 always the answer to
 .Dq it says connected but I have no IP .
-.It Cm connect Ar ssid Op Ar passphrase Op Ar interface
+.It Cm connect Oo Fl w Oc Ar ssid Op Ar passphrase Op Ar interface
 Associate with
 .Ar ssid .
 Omit
 .Ar passphrase
-for an open network.
+for an open network, or for a network already remembered, which is then joined
+with what was saved.
+A secured network that is not remembered needs its
+.Ar passphrase .
 .Pp
 The network is
 .Em remembered
-on success \(em stored in a root-owned
+once the join has succeeded \(em stored in a root-owned
 .Pa preferences.plist
 via SCPreferences \(em so
 .Xr wland 8
 will autojoin it at the next boot without asking again.
+A join that fails changes nothing that was saved, and
+.Xr wland 8
+stops trying it.
 .Pp
 Like
 .Cm scan ,
 this returns once the association has been
 .Em requested .
 The 4-way handshake takes time; watch it with
-.Cm status .
+.Cm status ,
+or give
+.Fl w
+.Pq Fl -wait
+to wait for the outcome, which is printed, and is also the exit status:
+0 once the network is joined and keyed,
+2 when the network rejected the passphrase (or the 802.1X credentials), or a
+secured network was given none,
+3 when the network is not in range, and
+1 for anything else.
+A wrong passphrase is usually known within about ten seconds; a join with no
+outcome ends after 45.
 .Pp
 .Cm connect
 refuses a network the last scan showed as WPA-Enterprise unless
@@ -136,7 +161,12 @@ is given.
 See
 .Sx WPA-ENTERPRISE .
 .It Cm disconnect Op Ar interface
-Disassociate and stop autojoining, until asked again.
+Disassociate, and leave that network alone: autojoin does not join it again
+until a
+.Cm connect
+asks for a network, or
+.Xr wland 8
+starts again.
 .El
 .Sh WPA-ENTERPRISE
 .Fl -eap
@@ -329,6 +359,13 @@ Give one of them, or
 to turn verification off.
 .It Sy the private key file is group- or world-readable
 Make it readable by its owner only.
+.It Sy the passphrase is incorrect
+The network rejected the passphrase: the 4-way handshake (or, for WPA3, SAE)
+failed.
+Nothing was saved; type it again.
+.It Sy this network is secured and not remembered
+.Cm connect
+was given no passphrase for a secured network it does not know.
 .El
 .Sh SEE ALSO
 .Xr ifconfig 8 ,

@@ -183,6 +183,28 @@ _wlan_scan_entry(mach_port_t server, WLANInterfaceName name, int index,
 	return (KERN_SUCCESS);
 }
 
+/*
+ * Remember what a join asked for by name should save once it succeeds
+ * (nextbsd/nextbsd#888). Called right after the supplicant started the join.
+ */
+static void
+save_when_joined(struct wlan_if *w, const char *ssid, const char *psk,
+    const struct eap_config *eap)
+{
+	uint32_t gen;
+	wlan_join_t result;
+
+	wland_save_clear(w);
+	supplicant_join_get(w->supp, &gen, &result, NULL, 0);
+	w->save_pending = true;
+	w->save_generation = gen;
+	(void)strlcpy(w->save_ssid, ssid, sizeof(w->save_ssid));
+	if (psk != NULL)
+		(void)strlcpy(w->save_psk, psk, sizeof(w->save_psk));
+	if (eap != NULL)
+		w->save_eap = *eap;
+}
+
 kern_return_t
 _wlan_connect(mach_port_t server, WLANInterfaceName name, WLANSSID ssid,
     WLANPassphrase psk, wlan_status_t *status)
@@ -190,7 +212,9 @@ _wlan_connect(mach_port_t server, WLANInterfaceName name, WLANSSID ssid,
 	char ifname[IF_NAMESIZE];
 	char c_ssid[WLAN_SSID_MAX + 1];
 	char c_psk[WLAN_PSK_MAX + 1];
+	struct known_net kn;
 	struct wlan_if *w;
+	bool known, secured;
 
 	(void)server;
 	name_in(ifname, sizeof(ifname), name);
@@ -199,8 +223,18 @@ _wlan_connect(mach_port_t server, WLANInterfaceName name, WLANSSID ssid,
 
 	if (c_ssid[0] == '\0') {
 		*status = wlan_status_invalid_parameter_e;
+		explicit_bzero(c_psk, sizeof(c_psk));
 		return (KERN_SUCCESS);
 	}
+
+	/*
+	 * No passphrase for a network already remembered means "join it as
+	 * saved", not "join it as open": that used to overwrite a saved
+	 * secured network with an open one (nextbsd/nextbsd#888).
+	 */
+	(void)memset(&kn, 0, sizeof(kn));
+	known = (c_psk[0] == '\0' && known_net_find(c_ssid, &kn) &&
+	    kn.eap.type >= 0);		/* -1: its 802.1X entry is unusable */
 
 	wland_lock();
 	w = wland_if_by_name_locked(ifname);
@@ -208,22 +242,49 @@ _wlan_connect(mach_port_t server, WLANInterfaceName name, WLANSSID ssid,
 		*status = wlan_status_interface_does_not_exist_e;
 	} else if (w->supp == NULL) {
 		*status = wlan_status_no_supplicant_e;
+	} else if (known && kn.eap.type > 0) {
+		if ((*status = supplicant_eap_check(&kn.eap)) !=
+		    wlan_status_success_e) {
+			/* supplicant_eap_check logged why. */
+		} else if (supplicant_connect_eap(w->supp, c_ssid, &kn.eap)
+		    != 0) {
+			*status = wlan_status_internal_error_e;
+		} else {
+			supplicant_eap_autojoin_release(w->supp);
+			wland_save_clear(w);	/* already remembered */
+			*status = wlan_status_success_e;
+			w->held_ssid[0] = '\0';	/* asked for again */
+		}
+	} else if (known) {
+		if (supplicant_connect(w->supp, c_ssid, kn.psk) != 0)
+			*status = wlan_status_internal_error_e;
+		else {
+			wland_save_clear(w);	/* already remembered */
+			*status = wlan_status_success_e;
+			w->held_ssid[0] = '\0';	/* asked for again */
+		}
 	} else if (supplicant_needs_eap(w->supp, c_ssid, c_psk[0] != '\0')) {
 		/* Without this, no passphrase means an open association. */
 		*status = wlan_status_enterprise_required_e;
+	} else if (c_psk[0] == '\0' &&
+	    supplicant_scan_secured(w->supp, c_ssid, &secured) && secured) {
+		/* Joining it as open could only fail, and would be saved. */
+		*status = wlan_status_passphrase_required_e;
 	} else if (supplicant_connect(w->supp, c_ssid, c_psk) != 0) {
 		*status = wlan_status_internal_error_e;
 	} else {
 		/*
-		 * Remember it. A network you successfully asked to join should
-		 * be there after a reboot — that is the whole point of having a
-		 * known-networks store, and it is what makes autojoin work at
-		 * the next boot without the user typing the passphrase again.
+		 * Remember it once the join has worked, so it is there after a
+		 * reboot and autojoin needs no passphrase typed again. Not
+		 * before: a wrong passphrase must not replace a good one.
 		 */
-		(void)known_net_save(c_ssid, c_psk, true);
+		save_when_joined(w, c_ssid, c_psk, NULL);
 		*status = wlan_status_success_e;
+		w->held_ssid[0] = '\0';	/* asked for again */
 	}
 	wland_unlock();
+	explicit_bzero(&kn, sizeof(kn));
+	explicit_bzero(c_psk, sizeof(c_psk));
 	return (KERN_SUCCESS);
 }
 
@@ -278,8 +339,10 @@ _wlan_connect_eap(mach_port_t server, WLANInterfaceName name, WLANSSID ssid,
 	} else {
 		/* Asked for by name: forget any hold from earlier failures. */
 		supplicant_eap_autojoin_release(w->supp);
-		(void)known_net_save_eap(c_ssid, &cfg, true);
+		/* Remembered once it has worked, as for wlan_connect. */
+		save_when_joined(w, c_ssid, NULL, &cfg);
 		*status = wlan_status_success_e;
+		w->held_ssid[0] = '\0';	/* asked for again */
 	}
 	wland_unlock();
 	explicit_bzero(&cfg, sizeof(cfg));
@@ -302,10 +365,30 @@ _wlan_disconnect(mach_port_t server, WLANInterfaceName name,
 		*status = wlan_status_interface_does_not_exist_e;
 	else if (w->supp == NULL)
 		*status = wlan_status_no_supplicant_e;
-	else if (supplicant_disconnect(w->supp) != 0)
-		*status = wlan_status_internal_error_e;
-	else
-		*status = wlan_status_success_e;
+	else {
+		struct assoc_state st;
+
+		/*
+		 * Stop autojoining what was left, until asked again: without
+		 * this, autojoin joined it again within seconds.
+		 */
+		supplicant_get_state(w->supp, &st);
+		if (st.ssid[0] == '\0') {
+			uint32_t gen;
+			wlan_join_t result;
+
+			supplicant_join_get(w->supp, &gen, &result, st.ssid,
+			    sizeof(st.ssid));
+			if (result != wlan_join_pending_e)
+				st.ssid[0] = '\0';
+		}
+		(void)strlcpy(w->held_ssid, st.ssid, sizeof(w->held_ssid));
+		wland_save_clear(w);
+		if (supplicant_disconnect(w->supp) != 0)
+			*status = wlan_status_internal_error_e;
+		else
+			*status = wlan_status_success_e;
+	}
 	wland_unlock();
 	return (KERN_SUCCESS);
 }
@@ -343,6 +426,36 @@ _wlan_status(mach_port_t server, WLANInterfaceName name, wlan_state_t *state,
 		*rssi = st.rssi;
 		*channel = st.channel;
 		*security = st.security;
+		*status = wlan_status_success_e;
+	}
+	wland_unlock();
+	return (KERN_SUCCESS);
+}
+
+kern_return_t
+_wlan_join_result(mach_port_t server, WLANInterfaceName name,
+    uint32_t *generation, wlan_join_t *result, WLANSSID ssid,
+    wlan_status_t *status)
+{
+	char ifname[IF_NAMESIZE];
+	struct wlan_if *w;
+
+	(void)server;
+	name_in(ifname, sizeof(ifname), name);
+
+	(void)memset(ssid, 0, sizeof(WLANSSID));
+	*generation = 0;
+	*result = wlan_join_none_e;
+
+	wland_lock();
+	w = wland_if_by_name_locked(ifname);
+	if (w == NULL) {
+		*status = wlan_status_interface_does_not_exist_e;
+	} else if (w->supp == NULL) {
+		*status = wlan_status_no_supplicant_e;
+	} else {
+		supplicant_join_get(w->supp, generation, result, ssid,
+		    sizeof(WLANSSID));
 		*status = wlan_status_success_e;
 	}
 	wland_unlock();
