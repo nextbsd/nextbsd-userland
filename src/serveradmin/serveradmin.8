@@ -123,10 +123,19 @@ that job answers
 .Dl {"error": "Cancelled", "code": "cancelled"}
 and undoes what it had half done.
 .It Cm jail list | create Ar name | start Ar name | Fl -all | stop Ar name | restart Ar name | delete Ar name
-.It Cm jail security Ar name Cm raw_sockets | sysvipc Cm on | off
+.It Cm jail security Ar name Cm raw_sockets | sysvipc | procfs Cm on | off
 .It Cm jail autostart Ar name Cm on | off
 .It Cm jail name-check Ar name
 .It Cm jail send Ar name | receive Ar name Cm move | clone Ar release Op Ar arch
+With
+.Cm procfs
+on, the jail has
+.Pa /proc ,
+and
+.Pa /compat/linux/proc
+too if it has that folder when it starts: they are mounted for it, and it
+gets no right to mount anything.
+.Pp
 Thin jails: each is a dataset with its own
 .Pa /etc ,
 .Pa /var ,

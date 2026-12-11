@@ -21,7 +21,7 @@
  *
  *   jailbase status | check | setup | upgrade | revert | remove
  *   jail list | create NAME | start NAME|--all | stop NAME | restart NAME
- *   jail delete NAME | security NAME raw_sockets|sysvipc on|off
+ *   jail delete NAME | security NAME raw_sockets|sysvipc|procfs on|off
  *   jail name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | console-check NAME
  */
 
@@ -521,6 +521,86 @@ unmount_shared(const char *root)
 	}
 }
 
+/* A folder in a jail's root, rel. Not through a link: whoever is root in the
+ * jail made what is there, and a link would lead out of it. With make, the
+ * last part is made if it's missing. */
+static bool
+dir_in_jail(const char *root, const char *rel, bool make)
+{
+	char part[PATH_MAX];
+	const char *p = rel;
+	int fd, next;
+
+	if ((fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1)
+		return (false);
+	while (*p != '\0') {
+		size_t len = strcspn(p, "/");
+
+		strlcpy(part, p, MIN(len + 1, sizeof(part)));
+		p += len;
+		p += strspn(p, "/");
+		if (make && *p == '\0')
+			(void)mkdirat(fd, part, 0555);
+		next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+		close(fd);
+		if (next == -1)
+			return (false);
+		fd = next;
+	}
+	close(fd);
+	return (true);
+}
+
+/* Unmount the /procs under a jail's root. By their ids and not their paths:
+ * a jail can move the folders above a mount and put a link there instead,
+ * and the path then names one of this computer's. */
+static void
+unmount_proc(const char *root)
+{
+	struct statfs *mnt;
+	int n = getmntinfo(&mnt, MNT_NOWAIT);
+	size_t len = strlen(root);
+
+	for (int i = 0; i < n; i++) {
+		char id[64];
+
+		if ((strcmp(mnt[i].f_fstypename, "procfs") != 0 &&
+		    strcmp(mnt[i].f_fstypename, "linprocfs") != 0) ||
+		    strncmp(mnt[i].f_mntonname, root, len) != 0 ||
+		    mnt[i].f_mntonname[len] != '/')
+			continue;
+		snprintf(id, sizeof(id), "FSID:%d:%d", mnt[i].f_fsid.val[0],
+		    mnt[i].f_fsid.val[1]);
+		(void)unmount(id, MNT_FORCE | MNT_BYFSID);
+	}
+}
+
+/* The jail's procfs setting (nextbsd/nextbsd#900): /proc, and Linux's at
+ * /compat/linux/proc where the jail has that folder. This computer mounts
+ * them, so the jail needs no right to. Only while it isn't running. */
+static void
+mount_proc(const char *name, const char *root)
+{
+	char dst[PATH_MAX];
+
+	unmount_proc(root);
+	if (!prop_on(name, "procfs"))
+		return;
+	if (dir_in_jail(root, "proc", true)) {
+		const char *a[] = { "/sbin/mount", "-t", "procfs", "procfs",
+		    dst, NULL };
+		snprintf(dst, sizeof(dst), "%s/proc", root);
+		sa_must("mount procfs", a);
+	}
+	if (dir_in_jail(root, "compat/linux/proc", false)) {
+		const char *a[] = { "/sbin/mount", "-t", "linprocfs", "linprocfs",
+		    dst, NULL };
+		snprintf(dst, sizeof(dst), "%s/compat/linux/proc", root);
+		sa_must("mount linprocfs", a);
+	}
+}
+
 /* Jails made before nextbsd-userland#710 carry a pkg.conf serveradmin
  * wrote, with ABI and a quoted OSVERSION that pkg drops, guessing 15.0 and
  * refusing packages built for 15.1. Remove it, but only if it's ours. */
@@ -559,6 +639,7 @@ start_jail(const char *name)
 	drop_old_pkg_conf(root);
 	bridge_up();
 	mount_shared(root);
+	mount_proc(name, root);
 	epair_names(name, ea, eb, sizeof(ea));
 	if (!if_exists(ea)) {
 		const char *c[] = { IFCONFIG, "epair", "create", NULL };
@@ -650,6 +731,7 @@ stop_jail(const char *name)
 		(void)sa_run(a, &o);
 		sa_out_free(&o);
 	}
+	unmount_proc(root);
 	unmount_shared(root);
 }
 
@@ -888,6 +970,7 @@ jail_list(void)
 		j_kbool("autostart", prop_on(n[i], "autostart"));
 		j_kbool("raw_sockets", prop_on(n[i], "raw_sockets"));
 		j_kbool("sysvipc", prop_on(n[i], "sysvipc"));
+		j_kbool("procfs", prop_on(n[i], "procfs"));
 		j_kstr("dataset", ds);
 		j_kint("used", sa_run(a, &o) ? strtoll(o.out, NULL, 10) : 0);
 		sa_out_free(&o);
@@ -1339,8 +1422,9 @@ cmd_jail(int argc, char **argv)
 
 		must_jail(argv[1]);
 		if (strcmp(argv[2], "raw_sockets") != 0 &&
-		    strcmp(argv[2], "sysvipc") != 0)
-			sa_usage("security takes raw_sockets or sysvipc");
+		    strcmp(argv[2], "sysvipc") != 0 &&
+		    strcmp(argv[2], "procfs") != 0)
+			sa_usage("security takes raw_sockets, sysvipc or procfs");
 		if (!sa_is_onoff(argv[3], &on))
 			sa_usage("security takes on or off");
 		prop_set(argv[1], argv[2], on ? "on" : "off");
@@ -1482,5 +1566,5 @@ cmd_jail(int argc, char **argv)
 		j_flush();
 		return;
 	}
-	sa_usage("usage: serveradmin jail list | create NAME | start NAME|--all | stop NAME | restart NAME | delete NAME | security NAME raw_sockets|sysvipc on|off | autostart NAME on|off | name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | release NAME");
+	sa_usage("usage: serveradmin jail list | create NAME | start NAME|--all | stop NAME | restart NAME | delete NAME | security NAME raw_sockets|sysvipc|procfs on|off | autostart NAME on|off | name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | release NAME");
 }
