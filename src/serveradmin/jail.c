@@ -754,12 +754,19 @@ stop_jail(const char *name)
 	int jid;
 
 	jail_root(name, root, sizeof(root));
-	if (jail_running(name, &jid)) {
+	/* Again if something started it meanwhile; and it's no failure if
+	 * something else stopped it first. */
+	for (int i = 0; i < 5 && jail_running(name, &jid); i++) {
 		char jidbuf[16];
 		const char *a[] = { JAIL, "-r", jidbuf, NULL };
+		struct sa_out o;
+		int now;
+
 		snprintf(jidbuf, sizeof(jidbuf), "%d", jid);
 		/* jail -r runs exec.stop and returns the vnet interface. */
-		sa_must("jail -r", a);
+		if (!sa_run(a, &o) && jail_running(name, &now) && now == jid)
+			sa_fail("failed", "jail -r: %s", o.err);
+		sa_out_free(&o);
 	}
 	epair_names(name, ea, eb, sizeof(ea));
 	if (if_exists(ea)) {
@@ -770,6 +777,65 @@ stop_jail(const char *name)
 	}
 	unmount_dev_proc(root);
 	unmount_shared(root);
+}
+
+/* Unmount whatever is mounted under root, newest first, but for ZFS's own,
+ * which zfs destroy unmounts. By their ids: see unmount_dev_proc(). */
+static void
+unmount_under(const char *root)
+{
+	struct statfs *mnt;
+	int n = getmntinfo(&mnt, MNT_NOWAIT);
+	size_t len = strlen(root);
+
+	for (int i = n - 1; i >= 0; i--) {
+		char id[64];
+
+		if (strncmp(mnt[i].f_mntonname, root, len) != 0 ||
+		    mnt[i].f_mntonname[len] != '/' ||
+		    strcmp(mnt[i].f_fstypename, "zfs") == 0)
+			continue;
+		snprintf(id, sizeof(id), "FSID:%d:%d", mnt[i].f_fsid.val[0],
+		    mnt[i].f_fsid.val[1]);
+		(void)unmount(id, MNT_FORCE | MNT_BYFSID);
+	}
+}
+
+/* Destroy a dataset and what is in it: a jail's, stopping it, or with no
+ * name all of them. True, or the reason in err.
+ *
+ * With -f, as a stopped jail holds its files for as long as any of its
+ * network connections is still closing, which can be minutes. Should
+ * something start the jail or take a snapshot of it meanwhile, go again. */
+static bool
+destroy_dataset(const char *name, const char *ds, const char *root,
+    char *err, size_t errsz)
+{
+	const char *d[] = { ZFS, "destroy", "-r", "-f", ds, NULL };
+	const char *m[] = { ZFS, "mount", ds, NULL };
+	struct sa_out o;
+
+	for (int i = 0; i < 20; i++) {
+		bool done;
+
+		if (i > 0)
+			sleep(1);
+		if (name != NULL)
+			stop_jail(name);
+		unmount_under(root);
+		done = sa_run(d, &o);
+		strlcpy(err, o.err, errsz);
+		sa_out_free(&o);
+		if (done || strstr(err, "dataset does not exist") != NULL) {
+			/* What a start under way mounted in it. */
+			unmount_under(root);
+			return (true);
+		}
+	}
+	/* It stays, so leave it usable. */
+	(void)sa_run(m, &o);
+	sa_out_free(&o);
+	return (false);
 }
 
 /* Every Server-made jail, by dataset. */
@@ -947,20 +1013,13 @@ static char creating[64];
 static void
 undo_create(void)
 {
-	char ds[400], root[PATH_MAX];
-	const char *a[] = { ZFS, "destroy", "-r", ds, NULL };
-	struct sa_out o;
+	char ds[400], root[PATH_MAX], err[256];
 
 	if (creating[0] == '\0')
 		return;
-	stop_jail(creating);
 	jail_ds(creating, ds, sizeof(ds));
 	jail_root(creating, root, sizeof(root));
-	for (int i = 0; i < 20 && !sa_run(a, &o); i++) {
-		sa_out_free(&o);
-		sleep(1);
-	}
-	sa_out_free(&o);
+	(void)destroy_dataset(creating, ds, root, err, sizeof(err));
 }
 
 static void
@@ -1283,11 +1342,13 @@ cmd_jailbase(int argc, char **argv)
 			/* pkgbase installs some files immutable (schg). */
 			const char *f[] = { "/bin/chflags", "-R", "noschg", JAILS_MNT,
 			    NULL };
-			const char *d[] = { ZFS, "destroy", "-r", ds_jails, NULL };
+			char err[256];
 			struct sa_out o;
 			(void)sa_run(f, &o);
 			sa_out_free(&o);
-			sa_must("zfs destroy", d);
+			if (!destroy_dataset(NULL, ds_jails, JAILS_MNT, err,
+			    sizeof(err)))
+				sa_fail("failed", "zfs destroy: %s", err);
 		}
 		sa_step("network", 3, 3, "Remove the jails' network bridge");
 		/* bridge0 is Server's (bridge_up made it): remove it if only the
@@ -1433,24 +1494,13 @@ cmd_jail(int argc, char **argv)
 		return;
 	}
 	if (argc == 2 && strcmp(argv[0], "delete") == 0) {
-		must_jail(argv[1]);
-		stop_jail(argv[1]);
-		jail_ds(argv[1], ds, sizeof(ds));
-		{
-			/* A jail that just stopped holds its dataset for a few
-			 * seconds while it finishes dying. */
-			const char *a[] = { ZFS, "destroy", "-r", ds, NULL };
-			struct sa_out o;
-			int tries = 0;
+		char root[PATH_MAX], err[256];
 
-			while (!sa_run(a, &o) && tries++ < 20) {
-				sa_out_free(&o);
-				sleep(1);
-			}
-			if (tries > 20)
-				sa_fail("failed", "zfs destroy: %s", o.err);
-			sa_out_free(&o);
-		}
+		must_jail(argv[1]);
+		jail_ds(argv[1], ds, sizeof(ds));
+		jail_root(argv[1], root, sizeof(root));
+		if (!destroy_dataset(argv[1], ds, root, err, sizeof(err)))
+			sa_fail("failed", "zfs destroy: %s", err);
 		ok();
 		return;
 	}
