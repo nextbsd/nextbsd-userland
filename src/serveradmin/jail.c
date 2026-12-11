@@ -497,15 +497,6 @@ mount_shared(const char *root)
 static void
 unmount_shared(const char *root)
 {
-	char dev[PATH_MAX];
-
-	snprintf(dev, sizeof(dev), "%s/dev", root);
-	{
-		const char *a[] = { UMOUNT, "-f", dev, NULL };
-		struct sa_out o;
-		(void)sa_run(a, &o);
-		sa_out_free(&o);
-	}
 	int last = 0;
 
 	while (shared_dirs[last] != NULL)
@@ -552,22 +543,28 @@ dir_in_jail(const char *root, const char *rel, bool make)
 	return (true);
 }
 
-/* Unmount the /procs under a jail's root. By their ids and not their paths:
- * a jail can move the folders above a mount and put a link there instead,
- * and the path then names one of this computer's. */
+/* Unmount every /dev and /proc under a jail's root: newest first, as one can
+ * be inside another, and all of them, as jail -r by hand leaves /dev behind
+ * and the next start used to mount another over it, so that the jail could
+ * not be deleted. By their ids and not their paths: a jail can move the
+ * folders above a mount and put a link there instead, and the path then
+ * names one of this computer's. */
 static void
-unmount_proc(const char *root)
+unmount_dev_proc(const char *root)
 {
+	static const char *const types[] = { "procfs", "linprocfs", "devfs" };
 	struct statfs *mnt;
 	int n = getmntinfo(&mnt, MNT_NOWAIT);
 	size_t len = strlen(root);
 
-	for (int i = 0; i < n; i++) {
+	for (int i = n - 1; i >= 0; i--) {
 		char id[64];
+		bool ours = false;
 
-		if ((strcmp(mnt[i].f_fstypename, "procfs") != 0 &&
-		    strcmp(mnt[i].f_fstypename, "linprocfs") != 0) ||
-		    strncmp(mnt[i].f_mntonname, root, len) != 0 ||
+		for (size_t t = 0; t < nitems(types); t++)
+			if (strcmp(mnt[i].f_fstypename, types[t]) == 0)
+				ours = true;
+		if (!ours || strncmp(mnt[i].f_mntonname, root, len) != 0 ||
 		    mnt[i].f_mntonname[len] != '/')
 			continue;
 		snprintf(id, sizeof(id), "FSID:%d:%d", mnt[i].f_fsid.val[0],
@@ -578,13 +575,12 @@ unmount_proc(const char *root)
 
 /* The jail's procfs setting (nextbsd/nextbsd#900): /proc, and Linux's at
  * /compat/linux/proc where the jail has that folder. This computer mounts
- * them, so the jail needs no right to. Only while it isn't running. */
+ * them, so the jail needs no right to. */
 static void
 mount_proc(const char *name, const char *root)
 {
 	char dst[PATH_MAX];
 
-	unmount_proc(root);
 	if (!prop_on(name, "procfs"))
 		return;
 	if (dir_in_jail(root, "proc", true)) {
@@ -638,6 +634,7 @@ start_jail(const char *name)
 	jail_root(name, root, sizeof(root));
 	drop_old_pkg_conf(root);
 	bridge_up();
+	unmount_dev_proc(root);
 	mount_shared(root);
 	mount_proc(name, root);
 	epair_names(name, ea, eb, sizeof(ea));
@@ -731,7 +728,7 @@ stop_jail(const char *name)
 		(void)sa_run(a, &o);
 		sa_out_free(&o);
 	}
-	unmount_proc(root);
+	unmount_dev_proc(root);
 	unmount_shared(root);
 }
 
