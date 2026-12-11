@@ -26,6 +26,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
@@ -512,6 +513,30 @@ unmount_shared(const char *root)
 	}
 }
 
+/* Locks between one serveradmin and another; exiting lets go of them.
+ *
+ * Starting a jail holds that jail's own for as long as the start takes, so
+ * a second start of it waits and then finds it running. Stopping and
+ * deleting it don't take that one, as they must work on a start that hangs.
+ * The other, with no name, is held briefly, by a start while it mounts what
+ * the jail needs and by a delete while it removes the files, so that
+ * neither does it in the middle of the other. */
+static int
+jail_lock(const char *name)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	snprintf(p, sizeof(p), "/var/run/serveradmin-jail%s%s.lock",
+	    name != NULL ? "-" : "s", name != NULL ? name : "");
+	if ((fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) == -1)
+		sa_fail("failed", "%s: %s", p, strerror(errno));
+	while (flock(fd, LOCK_EX) == -1)
+		if (errno != EINTR)
+			sa_fail("failed", "%s: %s", p, strerror(errno));
+	return (fd);
+}
+
 /* A folder in a jail's root, rel. Not through a link: whoever is root in the
  * jail made what is there, and a link would lead out of it. With make, the
  * last part is made if it's missing. */
@@ -659,6 +684,8 @@ drop_old_pkg_conf(const char *root)
 		(void)unlink(p);
 }
 
+static void	stop_jail(const char *name);
+
 static void
 start_jail(const char *name)
 {
@@ -666,17 +693,27 @@ start_jail(const char *name)
 	char vif[48], osr[80], osd[32], rel[64];
 	const char *base = base_version();
 	uint32_t h;
+	int lk, start;
 
 	if (jail_running(name, NULL))
 		return;
 	if (base == NULL)
 		sa_fail("no-base", "the base system isn't set up");
+	start = jail_lock(name);
+	if (jail_running(name, NULL)) {
+		close(start);
+		return;
+	}
 	jail_root(name, root, sizeof(root));
-	drop_old_pkg_conf(root);
 	bridge_up();
+	lk = jail_lock(NULL);
+	if (!managed(name))
+		sa_fail("not-found", "no jail named %s", name);
+	drop_old_pkg_conf(root);
 	unmount_dev_proc(root);
 	mount_shared(root);
 	mount_proc(name, root);
+	close(lk);
 	epair_names(name, ea, eb, sizeof(ea));
 	if (!if_exists(ea)) {
 		const char *c[] = { IFCONFIG, "epair", "create", NULL };
@@ -743,8 +780,19 @@ start_jail(const char *name)
 		a[k++] = "exec.stop=/bin/sh /etc/rc.shutdown jail";
 		a[k++] = "exec.consolelog=/var/log/jail-console.log";
 		a[k] = NULL;
-		sa_must("jail -c", a);
+		{
+			struct sa_out o;
+
+			if (!sa_run(a, &o)) {
+				/* Deleted meanwhile: leave nothing of it. */
+				if (!managed(name))
+					stop_jail(name);
+				sa_fail("failed", "jail -c: %s", o.err);
+			}
+			sa_out_free(&o);
+		}
 	}
+	close(start);
 }
 
 static void
@@ -817,20 +865,21 @@ destroy_dataset(const char *name, const char *ds, const char *root,
 
 	for (int i = 0; i < 20; i++) {
 		bool done;
+		int lk;
 
 		if (i > 0)
 			sleep(1);
 		if (name != NULL)
 			stop_jail(name);
+		lk = jail_lock(NULL);
 		unmount_under(root);
-		done = sa_run(d, &o);
+		done = sa_run(d, &o) ||
+		    strstr(o.err, "dataset does not exist") != NULL;
 		strlcpy(err, o.err, errsz);
 		sa_out_free(&o);
-		if (done || strstr(err, "dataset does not exist") != NULL) {
-			/* What a start under way mounted in it. */
-			unmount_under(root);
+		close(lk);
+		if (done)
 			return (true);
-		}
 	}
 	/* It stays, so leave it usable. */
 	(void)sa_run(m, &o);
@@ -1494,7 +1543,7 @@ cmd_jail(int argc, char **argv)
 		return;
 	}
 	if (argc == 2 && strcmp(argv[0], "delete") == 0) {
-		char root[PATH_MAX], err[256];
+		char err[256];
 
 		must_jail(argv[1]);
 		jail_ds(argv[1], ds, sizeof(ds));
