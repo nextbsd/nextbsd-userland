@@ -686,6 +686,20 @@ drop_old_pkg_conf(const char *root)
 
 static void	stop_jail(const char *name);
 
+/* A start that fails as its jail is deleted leaves nothing behind. */
+static char starting[64];
+static int starting_lk = -1;
+
+static void
+undo_start(void)
+{
+	/* Wait for a delete under way to have done it, or not. */
+	if (starting_lk == -1)
+		starting_lk = jail_lock(NULL);
+	if (!managed(starting))
+		stop_jail(starting);
+}
+
 static void
 start_jail(const char *name)
 {
@@ -693,7 +707,7 @@ start_jail(const char *name)
 	char vif[48], osr[80], osd[32], rel[64];
 	const char *base = base_version();
 	uint32_t h;
-	int lk, start;
+	int start;
 
 	if (jail_running(name, NULL))
 		return;
@@ -706,14 +720,19 @@ start_jail(const char *name)
 	}
 	jail_root(name, root, sizeof(root));
 	bridge_up();
-	lk = jail_lock(NULL);
+	starting_lk = jail_lock(NULL);
+	strlcpy(starting, name, sizeof(starting));
+	/* Creating has its own. */
+	if (sa_on_fail == NULL)
+		sa_on_fail = undo_start;
 	if (!managed(name))
 		sa_fail("not-found", "no jail named %s", name);
 	drop_old_pkg_conf(root);
 	unmount_dev_proc(root);
 	mount_shared(root);
 	mount_proc(name, root);
-	close(lk);
+	close(starting_lk);
+	starting_lk = -1;
 	epair_names(name, ea, eb, sizeof(ea));
 	if (!if_exists(ea)) {
 		const char *c[] = { IFCONFIG, "epair", "create", NULL };
@@ -780,18 +799,10 @@ start_jail(const char *name)
 		a[k++] = "exec.stop=/bin/sh /etc/rc.shutdown jail";
 		a[k++] = "exec.consolelog=/var/log/jail-console.log";
 		a[k] = NULL;
-		{
-			struct sa_out o;
-
-			if (!sa_run(a, &o)) {
-				/* Deleted meanwhile: leave nothing of it. */
-				if (!managed(name))
-					stop_jail(name);
-				sa_fail("failed", "jail -c: %s", o.err);
-			}
-			sa_out_free(&o);
-		}
+		sa_must("jail -c", a);
 	}
+	if (sa_on_fail == undo_start)
+		sa_on_fail = NULL;
 	close(start);
 }
 
@@ -878,8 +889,12 @@ destroy_dataset(const char *name, const char *ds, const char *root,
 		strlcpy(err, o.err, errsz);
 		sa_out_free(&o);
 		close(lk);
-		if (done)
+		if (done) {
+			/* What a start under way made since. */
+			if (name != NULL)
+				stop_jail(name);
 			return (true);
+		}
 	}
 	/* It stays, so leave it usable. */
 	(void)sa_run(m, &o);
@@ -1066,6 +1081,10 @@ undo_create(void)
 
 	if (creating[0] == '\0')
 		return;
+	/* The failed start's, or this would wait for itself. */
+	if (starting_lk != -1)
+		close(starting_lk);
+	starting_lk = -1;
 	jail_ds(creating, ds, sizeof(ds));
 	jail_root(creating, root, sizeof(root));
 	(void)destroy_dataset(creating, ds, root, err, sizeof(err));
