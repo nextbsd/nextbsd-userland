@@ -543,29 +543,41 @@ dir_in_jail(const char *root, const char *rel, bool make)
 	return (true);
 }
 
-/* Unmount every /dev and /proc under a jail's root: newest first, as one can
- * be inside another, and all of them, as jail -r by hand leaves /dev behind
- * and the next start used to mount another over it, so that the jail could
- * not be deleted. By their ids and not their paths: a jail can move the
- * folders above a mount and put a link there instead, and the path then
- * names one of this computer's. */
+/* Unmount every /dev and /proc, and what goes with Linux's, under a jail's
+ * root: newest first, as one can be inside another, and all of them, as
+ * jail -r by hand leaves /dev behind and the next start used to mount
+ * another over it, so that the jail could not be deleted. By their ids and
+ * not their paths: a jail can move the folders above a mount and put a link
+ * there instead, and the path then names one of this computer's. */
 static void
 unmount_dev_proc(const char *root)
 {
-	static const char *const types[] = { "procfs", "linprocfs", "devfs" };
+	static const struct {
+		const char *type;
+		const char *only;	/* only there; NULL is anywhere */
+	} types[] = {
+		{ "procfs", NULL }, { "linprocfs", NULL }, { "devfs", NULL },
+		{ "linsysfs", NULL }, { "fdescfs", NULL },
+		{ "tmpfs", "/compat/linux/dev/shm" },
+		{ "nullfs", "/compat/linux/tmp" },
+	};
 	struct statfs *mnt;
 	int n = getmntinfo(&mnt, MNT_NOWAIT);
 	size_t len = strlen(root);
 
 	for (int i = n - 1; i >= 0; i--) {
+		const char *on = mnt[i].f_mntonname;
 		char id[64];
 		bool ours = false;
 
+		if (strncmp(on, root, len) != 0 || on[len] != '/')
+			continue;
 		for (size_t t = 0; t < nitems(types); t++)
-			if (strcmp(mnt[i].f_fstypename, types[t]) == 0)
+			if (strcmp(mnt[i].f_fstypename, types[t].type) == 0 &&
+			    (types[t].only == NULL ||
+			    strcmp(on + len, types[t].only) == 0))
 				ours = true;
-		if (!ours || strncmp(mnt[i].f_mntonname, root, len) != 0 ||
-		    mnt[i].f_mntonname[len] != '/')
+		if (!ours)
 			continue;
 		snprintf(id, sizeof(id), "FSID:%d:%d", mnt[i].f_fsid.val[0],
 		    mnt[i].f_fsid.val[1]);
@@ -573,27 +585,55 @@ unmount_dev_proc(const char *root)
 	}
 }
 
-/* The jail's procfs setting (nextbsd/nextbsd#900): /proc, and Linux's at
- * /compat/linux/proc where the jail has that folder. This computer mounts
- * them, so the jail needs no right to. */
+static void
+mount_in_jail(const char *root, const char *type, const char *opts,
+    const char *src, const char *rel)
+{
+	char dst[PATH_MAX], what[64];
+	const char *a[] = { "/sbin/mount", "-t", type, "-o", opts, src, dst,
+	    NULL };
+
+	if (!dir_in_jail(root, rel, false))
+		return;
+	snprintf(dst, sizeof(dst), "%s/%s", root, rel);
+	snprintf(what, sizeof(what), "mount %s", type);
+	sa_must(what, a);
+}
+
+/* The jail's procfs setting (nextbsd/nextbsd#900): /proc, and in the jail's
+ * /compat/linux what launchctl's linux_abi_mounts() gives this computer's,
+ * for the folders the jail has. This computer mounts them, so the jail
+ * needs no right to. Its /tmp is the jail's own, and its /dev has the same
+ * rules as the jail's. */
 static void
 mount_proc(const char *name, const char *root)
 {
-	char dst[PATH_MAX];
+	char tmp[PATH_MAX], shm[64];
+	unsigned long physmem = 0;
+	unsigned long long size;
+	size_t len = sizeof(physmem);
 
 	if (!prop_on(name, "procfs"))
 		return;
-	if (dir_in_jail(root, "proc", true)) {
-		const char *a[] = { "/sbin/mount", "-t", "procfs", "procfs",
-		    dst, NULL };
-		snprintf(dst, sizeof(dst), "%s/proc", root);
-		sa_must("mount procfs", a);
+	if (dir_in_jail(root, "proc", true))
+		mount_in_jail(root, "procfs", "rw", "procfs", "proc");
+	mount_in_jail(root, "linprocfs", "rw", "linprocfs",
+	    "compat/linux/proc");
+	mount_in_jail(root, "linsysfs", "rw", "linsysfs", "compat/linux/sys");
+	if (dir_in_jail(root, "compat/linux/dev", false)) {
+		mount_in_jail(root, "devfs", "ruleset=4", "devfs",
+		    "compat/linux/dev");
+		mount_in_jail(root, "fdescfs", "linrdlnk", "fdescfs",
+		    "compat/linux/dev/fd");
+		(void)sysctlbyname("hw.physmem", &physmem, &len, NULL, 0);
+		size = MAX(physmem / 2, 128ULL * 1024 * 1024);
+		snprintf(shm, sizeof(shm), "mode=1777,size=%llu", size);
+		mount_in_jail(root, "tmpfs", shm, "tmpfs",
+		    "compat/linux/dev/shm");
 	}
-	if (dir_in_jail(root, "compat/linux/proc", false)) {
-		const char *a[] = { "/sbin/mount", "-t", "linprocfs", "linprocfs",
-		    dst, NULL };
-		snprintf(dst, sizeof(dst), "%s/compat/linux/proc", root);
-		sa_must("mount linprocfs", a);
+	if (dir_in_jail(root, "tmp", false)) {
+		snprintf(tmp, sizeof(tmp), "%s/tmp", root);
+		mount_in_jail(root, "nullfs", "rw", tmp, "compat/linux/tmp");
 	}
 }
 
