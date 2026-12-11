@@ -64,6 +64,7 @@
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -274,6 +275,53 @@ make_dataset(const char *dir, uid_t uid, gid_t gid)
 	return (0);
 }
 
+/*
+ * A home with a file system of its own is not seen through the /Local that
+ * launchctl mounts in the Linux root as the computer starts: nullfs does not
+ * cross into it. Mount it there too (nextbsd/nextbsd#901), if /Local is.
+ * Best effort: a home is a home without it.
+ */
+static void
+linux_home(const char *dir)
+{
+	char root[PATH_MAX], emul[PATH_MAX], path[PATH_MAX];
+	struct statfs sfs;
+	size_t len = sizeof(root);
+	pid_t pid;
+	int fd, st;
+
+	if (geteuid() != 0 || statfs(dir, &sfs) == -1 ||
+	    strcmp(sfs.f_mntonname, dir) != 0)
+		return;
+	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) == -1 ||
+	    realpath(root, emul) == NULL)
+		return;
+	(void)snprintf(path, sizeof(path), "%s/Local", emul);
+	if (statfs(path, &sfs) == -1 || strcmp(sfs.f_mntonname, path) != 0 ||
+	    strcmp(sfs.f_fstypename, "nullfs") != 0)
+		return;
+	if (snprintf(path, sizeof(path), "%s%s", emul, dir) >=
+	    (int)sizeof(path) || statfs(path, &sfs) == -1 ||
+	    strcmp(sfs.f_mntonname, path) == 0)
+		return;
+	say("%s: mounting on %s", dir, path);
+	if ((pid = fork()) == -1)
+		return;
+	if (pid == 0) {
+		char *argv[] = { __DECONST(char *, "mount"),
+		    __DECONST(char *, "-t"), __DECONST(char *, "nullfs"),
+		    __DECONST(char *, "-o"), __DECONST(char *, "nocover"),
+		    __DECONST(char *, dir), path, NULL };
+
+		if ((fd = open(_PATH_DEVNULL, O_WRONLY)) != -1)
+			(void)dup2(fd, STDERR_FILENO);
+		execv("/sbin/mount", argv);
+		_exit(127);
+	}
+	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
+		;
+}
+
 static void
 build_home(const struct passwd *pw)
 {
@@ -300,8 +348,11 @@ build_home(const struct passwd *pw)
 			warnx("%s: %s exists and is not a directory",
 			    pw->pw_name, pw->pw_dir);
 			exit_status = 1;
-		} else
+		} else {
 			say("%s: %s exists", pw->pw_name, pw->pw_dir);
+			if (!dry_run && under(pw->pw_dir, ROOT_LOCAL))
+				linux_home(pw->pw_dir);
+		}
 		return;
 	}
 	if (errno != ENOENT) {
@@ -315,6 +366,8 @@ build_home(const struct passwd *pw)
 	if (under(pw->pw_dir, ROOT_LOCAL)) {
 		switch (make_dataset(pw->pw_dir, pw->pw_uid, pw->pw_gid)) {
 		case 0:
+			if (!dry_run)
+				linux_home(pw->pw_dir);
 			return;
 		case -1:
 			warn("%s", pw->pw_dir);

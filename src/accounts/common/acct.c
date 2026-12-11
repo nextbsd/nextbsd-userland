@@ -552,6 +552,31 @@ acct_kill_uid(uid_t uid)
 	return (n);
 }
 
+#ifdef __FreeBSD__
+/*
+ * A home's dataset can't be destroyed while the Linux root has it mounted
+ * too (createhomedir and launchctl mount it there, nextbsd/nextbsd#901).
+ */
+static void
+unmount_linux_home(const char *home)
+{
+	char root[PATH_MAX], emul[PATH_MAX], path[PATH_MAX];
+	struct statfs sfs;
+	size_t len = sizeof(root);
+
+	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) == -1 ||
+	    realpath(root, emul) == NULL ||
+	    snprintf(path, sizeof(path), "%s%s", emul, home) >=
+	    (int)sizeof(path))
+		return;
+	if (statfs(path, &sfs) == -1 || strcmp(sfs.f_mntonname, path) != 0 ||
+	    strcmp(sfs.f_fstypename, "nullfs") != 0 ||
+	    strcmp(sfs.f_mntfromname, home) != 0)
+		return;
+	(void)unmount(path, MNT_FORCE);
+}
+#endif
+
 /*
  * A home that is a ZFS dataset of its own (createhomedir makes them on ZFS) is
  * destroyed rather than emptied: removing the files would leave an empty
@@ -583,6 +608,7 @@ destroy_home_dataset(const char *path, const char *name)
 	if (dl <= nl + 1 || ds[dl - nl - 1] != '/' ||
 	    strcmp(ds + dl - nl, name) != 0)
 		return (1);
+	unmount_linux_home(path);
 	if ((pid = fork()) == -1)
 		return (-1);
 	if (pid == 0) {

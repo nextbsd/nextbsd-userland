@@ -4439,7 +4439,40 @@ linux_abi_mounts(void)
  * mounted only when that domain actually exists on this host: every machine has
  * /Local, but /Network is populated only where a user has joined a directory
  * (an empty /Network mount point still comes from domain_mkdirs).
+ *
+ * nullfs does not cross into other file systems, so what is mounted under
+ * /Local -- on ZFS, each home is a dataset of its own -- is mounted in the
+ * Linux root too, or Linux programs see an empty home (nextbsd/nextbsd#901).
+ * createhomedir(8) does the same for a home made later.
  */
+static void
+linux_nested_mounts(const char *emul, const char *data)
+{
+	char path[MAXPATHLEN];
+	struct statfs *mnt;
+	size_t dlen = strlen(data), elen = strlen(emul);
+	int i, n;
+
+	/* In the order they were mounted: a parent comes before what is
+	 * mounted inside it. */
+	n = getmntinfo(&mnt, MNT_NOWAIT);
+	for (i = 0; i < n; i++) {
+		const char *on = mnt[i].f_mntonname;
+
+		if (strncmp(on, data, dlen) != 0 || on[dlen] != '/') {
+			continue;
+		}
+		/* A Linux root kept under /Local is not mounted in itself. */
+		if (strncmp(on, emul, elen) == 0 && (on[elen] == '/' || on[elen] == '\0')) {
+			continue;
+		}
+		if (snprintf(path, sizeof(path), "%s%s", emul, on) >= (int)sizeof(path)) {
+			continue;
+		}
+		linux_mount("nullfs", on, path, "nocover");
+	}
+}
+
 static void
 linux_data_mounts(void)
 {
@@ -4462,6 +4495,11 @@ linux_data_mounts(void)
 		(void)snprintf(path, sizeof(path), "%s%s", emul, data[i]);
 		bootstrap_mkdirs(path);
 		linux_mount("nullfs", data[i], path, "nocover");
+		/* Only inside a mount that worked: the Linux root's own
+		 * directory of that name is not the place for these. */
+		if (strcmp(data[i], "/Local") == 0 && linux_is_mounted(path, "nullfs")) {
+			linux_nested_mounts(emul, data[i]);
+		}
 	}
 }
 #endif

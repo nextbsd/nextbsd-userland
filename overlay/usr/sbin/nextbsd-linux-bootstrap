@@ -235,6 +235,8 @@ do_cache_unmount() {
 # the root, read-write: the nss_nextbsd module and a chrooted user's shell read
 # the same plists and homes the host does (nextbsd/nextbsd#529). Mirrors
 # launchctl.c linux_data_mounts(); a domain is mounted only when it exists here.
+# What is mounted under /Local (on ZFS, each home) is mounted too: nullfs does not
+# cross into other file systems (nextbsd/nextbsd#901).
 do_data_mounts() {
 	e=$(real_emul)
 	for d in /Local /Network; do
@@ -242,11 +244,18 @@ do_data_mounts() {
 		mkdir -p "$e$d"
 		is_mounted "$e$d" || mount -t nullfs -o nocover "$d" "$e$d" || info "warn: $d not mounted in the root"
 	done
+	is_mounted "$e/Local" || return 0
+	mount -p | awk -v e="$e/" 'index($2, "/Local/") == 1 && index($2, e) != 1 { print $2 }' |
+	while read -r d; do
+		is_mounted "$e$d" || mount -t nullfs -o nocover "$d" "$e$d" || info "warn: $d not mounted in the root"
+	done
 }
 
 do_data_unmounts() {
 	e=$(real_emul)
-	for d in "$e/Local" "$e/Network"; do
+	# What is mounted inside goes first, newest first.
+	nested=$(mount -p | awk -v l="$e/Local/" 'index($2, l) == 1 { s = $2 " " s } END { print s }')
+	for d in $nested "$e/Local" "$e/Network"; do
 		if is_mounted "$d"; then
 			umount "$d" 2>/dev/null || info "warn: umount $d failed (busy?)"
 		fi
