@@ -130,11 +130,20 @@ and undoes what it had half done.
 With
 .Cm procfs
 on, the jail has
-.Pa /proc ,
+.Pa /proc .
+Linux programs in it get what they have on this computer, for the folders
+the jail has in
+.Pa /compat/linux
+when it starts:
+.Pa proc ,
+.Pa sys ,
+.Pa dev
+.Pq with Pa dev/fd No and Pa dev/shm ,
 and
-.Pa /compat/linux/proc
-too if it has that folder when it starts: they are mounted for it, and it
-gets no right to mount anything.
+.Pa tmp ,
+which is the jail's own
+.Pa /tmp .
+They are mounted for the jail, and it gets no right to mount anything.
 .Pp
 Thin jails: each is a dataset with its own
 .Pa /etc ,
