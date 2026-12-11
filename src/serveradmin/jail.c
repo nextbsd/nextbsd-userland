@@ -21,7 +21,7 @@
  *
  *   jailbase status | check | setup | upgrade | revert | remove
  *   jail list | create NAME | start NAME|--all | stop NAME | restart NAME
- *   jail delete NAME | security NAME raw_sockets|sysvipc on|off
+ *   jail delete NAME | security NAME raw_sockets|sysvipc|procfs on|off
  *   jail name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | console-check NAME
  */
 
@@ -497,15 +497,6 @@ mount_shared(const char *root)
 static void
 unmount_shared(const char *root)
 {
-	char dev[PATH_MAX];
-
-	snprintf(dev, sizeof(dev), "%s/dev", root);
-	{
-		const char *a[] = { UMOUNT, "-f", dev, NULL };
-		struct sa_out o;
-		(void)sa_run(a, &o);
-		sa_out_free(&o);
-	}
 	int last = 0;
 
 	while (shared_dirs[last] != NULL)
@@ -518,6 +509,91 @@ unmount_shared(const char *root)
 		snprintf(dst, sizeof(dst), "%s/%s", root, shared_dirs[i]);
 		(void)sa_run(a, &o);
 		sa_out_free(&o);
+	}
+}
+
+/* A folder in a jail's root, rel. Not through a link: whoever is root in the
+ * jail made what is there, and a link would lead out of it. With make, the
+ * last part is made if it's missing. */
+static bool
+dir_in_jail(const char *root, const char *rel, bool make)
+{
+	char part[PATH_MAX];
+	const char *p = rel;
+	int fd, next;
+
+	if ((fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1)
+		return (false);
+	while (*p != '\0') {
+		size_t len = strcspn(p, "/");
+
+		strlcpy(part, p, MIN(len + 1, sizeof(part)));
+		p += len;
+		p += strspn(p, "/");
+		if (make && *p == '\0')
+			(void)mkdirat(fd, part, 0555);
+		next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+		close(fd);
+		if (next == -1)
+			return (false);
+		fd = next;
+	}
+	close(fd);
+	return (true);
+}
+
+/* Unmount every /dev and /proc under a jail's root: newest first, as one can
+ * be inside another, and all of them, as jail -r by hand leaves /dev behind
+ * and the next start used to mount another over it, so that the jail could
+ * not be deleted. By their ids and not their paths: a jail can move the
+ * folders above a mount and put a link there instead, and the path then
+ * names one of this computer's. */
+static void
+unmount_dev_proc(const char *root)
+{
+	static const char *const types[] = { "procfs", "linprocfs", "devfs" };
+	struct statfs *mnt;
+	int n = getmntinfo(&mnt, MNT_NOWAIT);
+	size_t len = strlen(root);
+
+	for (int i = n - 1; i >= 0; i--) {
+		char id[64];
+		bool ours = false;
+
+		for (size_t t = 0; t < nitems(types); t++)
+			if (strcmp(mnt[i].f_fstypename, types[t]) == 0)
+				ours = true;
+		if (!ours || strncmp(mnt[i].f_mntonname, root, len) != 0 ||
+		    mnt[i].f_mntonname[len] != '/')
+			continue;
+		snprintf(id, sizeof(id), "FSID:%d:%d", mnt[i].f_fsid.val[0],
+		    mnt[i].f_fsid.val[1]);
+		(void)unmount(id, MNT_FORCE | MNT_BYFSID);
+	}
+}
+
+/* The jail's procfs setting (nextbsd/nextbsd#900): /proc, and Linux's at
+ * /compat/linux/proc where the jail has that folder. This computer mounts
+ * them, so the jail needs no right to. */
+static void
+mount_proc(const char *name, const char *root)
+{
+	char dst[PATH_MAX];
+
+	if (!prop_on(name, "procfs"))
+		return;
+	if (dir_in_jail(root, "proc", true)) {
+		const char *a[] = { "/sbin/mount", "-t", "procfs", "procfs",
+		    dst, NULL };
+		snprintf(dst, sizeof(dst), "%s/proc", root);
+		sa_must("mount procfs", a);
+	}
+	if (dir_in_jail(root, "compat/linux/proc", false)) {
+		const char *a[] = { "/sbin/mount", "-t", "linprocfs", "linprocfs",
+		    dst, NULL };
+		snprintf(dst, sizeof(dst), "%s/compat/linux/proc", root);
+		sa_must("mount linprocfs", a);
 	}
 }
 
@@ -558,7 +634,9 @@ start_jail(const char *name)
 	jail_root(name, root, sizeof(root));
 	drop_old_pkg_conf(root);
 	bridge_up();
+	unmount_dev_proc(root);
 	mount_shared(root);
+	mount_proc(name, root);
 	epair_names(name, ea, eb, sizeof(ea));
 	if (!if_exists(ea)) {
 		const char *c[] = { IFCONFIG, "epair", "create", NULL };
@@ -650,6 +728,7 @@ stop_jail(const char *name)
 		(void)sa_run(a, &o);
 		sa_out_free(&o);
 	}
+	unmount_dev_proc(root);
 	unmount_shared(root);
 }
 
@@ -888,6 +967,7 @@ jail_list(void)
 		j_kbool("autostart", prop_on(n[i], "autostart"));
 		j_kbool("raw_sockets", prop_on(n[i], "raw_sockets"));
 		j_kbool("sysvipc", prop_on(n[i], "sysvipc"));
+		j_kbool("procfs", prop_on(n[i], "procfs"));
 		j_kstr("dataset", ds);
 		j_kint("used", sa_run(a, &o) ? strtoll(o.out, NULL, 10) : 0);
 		sa_out_free(&o);
@@ -1339,8 +1419,9 @@ cmd_jail(int argc, char **argv)
 
 		must_jail(argv[1]);
 		if (strcmp(argv[2], "raw_sockets") != 0 &&
-		    strcmp(argv[2], "sysvipc") != 0)
-			sa_usage("security takes raw_sockets or sysvipc");
+		    strcmp(argv[2], "sysvipc") != 0 &&
+		    strcmp(argv[2], "procfs") != 0)
+			sa_usage("security takes raw_sockets, sysvipc or procfs");
 		if (!sa_is_onoff(argv[3], &on))
 			sa_usage("security takes on or off");
 		prop_set(argv[1], argv[2], on ? "on" : "off");
@@ -1482,5 +1563,5 @@ cmd_jail(int argc, char **argv)
 		j_flush();
 		return;
 	}
-	sa_usage("usage: serveradmin jail list | create NAME | start NAME|--all | stop NAME | restart NAME | delete NAME | security NAME raw_sockets|sysvipc on|off | autostart NAME on|off | name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | release NAME");
+	sa_usage("usage: serveradmin jail list | create NAME | start NAME|--all | stop NAME | restart NAME | delete NAME | security NAME raw_sockets|sysvipc|procfs on|off | autostart NAME on|off | name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | release NAME");
 }
