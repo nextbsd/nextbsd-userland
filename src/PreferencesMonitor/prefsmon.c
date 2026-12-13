@@ -337,7 +337,8 @@ tidy_services(SCNetworkSetRef set)
  * for a machine with no current set, updateInterfaceList() for an interface
  * this machine has not seen. An interface whose service was deleted stays
  * known and so stays without one. `first_boot` covers every present
- * interface, known or not, as Darwin's does.
+ * interface, known or not, as Darwin's does, and every one that arrives
+ * later: the list of known interfaces starts again with the new set.
  *
  * The first time this runs with no NetworkInterfaces.plist, every present
  * interface is new and gets a default service if it has none; a service it
@@ -375,6 +376,17 @@ establish_configuration(void)
 			    SCErrorString(SCError()));
 			goto done;
 		}
+		/*
+		 * A new configuration has no services, so no interface the
+		 * machine saw before has one any more. Forget them all, not
+		 * only the ones present now: an interface that arrives after
+		 * this, such as a Wi-Fi radio whose driver attaches a few
+		 * seconds into boot, is then new to link_changed() and gets
+		 * its default service. Kept, it stayed known and had none
+		 * (nextbsd/nextbsd#853).
+		 */
+		CFDictionaryRemoveAllValues(g_known);
+		known_dirty = true;
 	}
 
 	if (!first_boot && tidy_services(set)) {
