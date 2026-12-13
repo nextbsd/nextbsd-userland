@@ -1,0 +1,81 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd December 12, 2026
+.Dt NEXTBSD-LINUX-BOOTSTRAP 8
+.Os
+.Sh NAME
+.Nm nextbsd-linux-bootstrap
+.Nd build the Linux root that Linux programs run from
+.Sh SYNOPSIS
+.Nm
+.Op Fl f
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+builds the Linux root at
+.Pa /compat/linux :
+a Devuan base, configured in place without debootstrap or a host dpkg,
+that Linux programs, AppImages and software installed with
+.Xr apt-get 8
+inside the root run from.
+It mounts the root's file systems, makes the users of this computer and
+its directory known inside it, and checks the result.
+It must be run as root.
+.Pp
+.Sy "Any existing root is erased first" ,
+with everything installed in it.
+When standard input is a terminal,
+.Nm
+asks first and erases it only if you type
+.Ql yes .
+Otherwise it refuses unless
+.Fl f
+is given.
+A
+.Pa /compat/linux
+that holds no Linux system, only empty mount points, is built without
+asking.
+.Pp
+If a process inside the root keeps one of its file systems busy,
+.Nm
+stops before erasing anything.
+.Pp
+The options are:
+.Bl -tag -width "-f, --force"
+.It Fl f , Fl -force
+Erase an existing root without asking.
+.It Fl h , Fl -help
+Show usage and change nothing.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width DEVUAN_MIRROR
+.It Ev DEVUAN_MIRROR
+The Devuan package mirror; the default is
+.Pa http://deb.devuan.org/merged .
+.It Ev DEVUAN_SUITE
+The Devuan release; the default is
+.Ql excalibur .
+.El
+.Sh FILES
+.Bl -tag -width /compat/linux
+.It Pa /compat/linux
+The Linux root, or the path in the
+.Va compat.linux.emul_path
+sysctl.
+.El
+.Sh EXIT STATUS
+.Ex -std
+An unknown option or argument exits with 64 and changes nothing.
+.Sh SEE ALSO
+.Xr runappimage 1 ,
+.Xr chroot 8
+.Sh HISTORY
+.Fl f
+and
+.Fl h
+appeared in NextBSD 27.0: before them,
+.Nm
+ignored its arguments, and
+.Fl -help
+erased the root.
