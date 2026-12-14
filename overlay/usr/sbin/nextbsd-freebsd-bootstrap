@@ -29,6 +29,7 @@ set -f
 ROOT=/compat/freebsd
 MARK=.nextbsd-freebsd-root
 FOREIGN=.nextbsd-foreign-root
+NSS_MODULE=/usr/lib/nss_directory_services.so.1
 PKG=/usr/sbin/pkg
 FETCH=/usr/bin/fetch
 ZFS=/sbin/zfs
@@ -248,6 +249,31 @@ install_base() {
 	# install (nextbsd-freebsd pkg, nextbsd/nextbsd#929).
 }
 
+# NextBSD's users and groups in the root (nextbsd/nextbsd#927): FreeBSD's
+# libc loads the host's directory_services module, which reads the account
+# plists under /Local and /Network (mounted into the root). The module is
+# mounted, not copied, so it is always the host's current one; this leaves
+# the empty file it mounts on.
+write_users() {
+	[ -e "$NSS_MODULE" ] || { info "warn: no $NSS_MODULE; NextBSD's users won't resolve in the root"; return 0; }
+	: >"$ROOT$NSS_MODULE"
+	ln -sf "$(basename "$NSS_MODULE")" "$ROOT${NSS_MODULE%.1}"
+	cat >"$ROOT/etc/nsswitch.conf" <<'EOF'
+#
+# Written by nextbsd-freebsd-bootstrap: NextBSD's users and groups come from
+# the host's directory_services module (see nextbsd-freebsd-bootstrap(8)).
+#
+group: directory_services files
+passwd: directory_services files
+hosts: files dns
+networks: files
+shells: files
+services: files
+protocols: files
+rpc: files
+EOF
+}
+
 write_mark() {
 	cat >"$ROOT/$MARK" <<EOF
 # Written by nextbsd-freebsd-bootstrap. The FreeBSD release this root was
@@ -290,6 +316,8 @@ mount_all() {
 		mkdir -p "$ROOT$d"
 		mount_one nullfs "$d" "$ROOT$d" nocover
 	done
+	# NextBSD's users and groups: the host's lookup module, read-only.
+	[ -e "$ROOT$NSS_MODULE" ] && mount_one nullfs "$NSS_MODULE" "$ROOT$NSS_MODULE" ro
 	is_mounted "$ROOT/Local" || return 0
 	mount -p | awk -v r="$ROOT/" 'index($2, "/Local/") == 1 && index($2, r) != 1 { print $2 }' |
 	while read -r d; do
@@ -328,6 +356,7 @@ teardown
 make_root
 write_repos
 install_base
+write_users
 write_mark
 rm -rf "$REPOS"
 verify
