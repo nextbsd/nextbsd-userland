@@ -1,0 +1,96 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd December 14, 2026
+.Dt NEXTBSD-FREEBSD-BOOTSTRAP 8
+.Os
+.Sh NAME
+.Nm nextbsd-freebsd-bootstrap
+.Nd build the FreeBSD root that FreeBSD programs run from
+.Sh SYNOPSIS
+.Nm
+.Op Fl f
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+builds the FreeBSD root at
+.Pa /compat/freebsd :
+FreeBSD's own base system, installed from FreeBSD's
+.Ql base_release
+package repository with
+.Xr pkg 8 ,
+that stock FreeBSD programs run from.
+It must be run as root.
+.Pp
+The root is the FreeBSD release this NextBSD is synced to, as
+.Ql sw_vers -freebsdRelease
+prints it (for example
+.Ql 15.1-RELEASE ) ,
+not what
+.Xr uname 1
+reports.
+It holds FreeBSD's
+.Ql FreeBSD-set-minimal-jail
+set and FreeBSD's runtime library packages.
+.Pp
+On ZFS the root is its own dataset,
+.Ar pool Ns Pa /compat/freebsd ,
+outside the boot environments, so it can be snapshotted and rolled back
+and stays the same when NextBSD is upgraded.
+Elsewhere it is a plain directory.
+.Pp
+.Sy "Any existing root is erased first" ,
+with everything installed in it.
+When standard input is a terminal,
+.Nm
+asks first and erases it only if you type
+.Ql yes .
+Otherwise it refuses unless
+.Fl f
+is given.
+.Pp
+File systems mounted inside the root are unmounted first.
+If a process inside the root keeps one busy,
+.Nm
+stops before erasing anything.
+.Pp
+The options are:
+.Bl -tag -width "-f, --force"
+.It Fl f , Fl -force
+Erase an existing root without asking.
+.It Fl h , Fl -help
+Show usage and change nothing.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width FREEBSD_PKG_CACHE
+.It Ev FREEBSD_PKG_CACHE
+Where downloaded packages are kept, so a new root doesn't download them
+again; the default is
+.Pa /var/cache/nextbsd-freebsd/pkg .
+.El
+.Sh FILES
+.Bl -tag -width /compat/freebsd/.nextbsd-foreign-root -compact
+.It Pa /compat/freebsd
+The FreeBSD root.
+.It Pa /compat/freebsd/.nextbsd-freebsd-root
+The release, architecture, package repository and date the root was built
+from.
+.It Pa /compat/freebsd/.nextbsd-foreign-root
+Marks the root as FreeBSD's, so NextBSD's
+.Xr pkg 8
+installs FreeBSD's base packages into it.
+.It Pa /compat/freebsd/usr/local/etc/pkg/repos
+The root's package repositories: FreeBSD's base system at its release, and
+FreeBSD's packages.
+.El
+.Sh EXIT STATUS
+.Ex -std
+An unknown option or argument exits with 64 and changes nothing.
+.Sh SEE ALSO
+.Xr sw_vers 1 ,
+.Xr chroot 8 ,
+.Xr nextbsd-linux-bootstrap 8 ,
+.Xr pkg 8
+.Sh HISTORY
+.Nm
+appeared in NextBSD 27.0.
