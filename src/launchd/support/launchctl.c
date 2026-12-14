@@ -175,6 +175,7 @@ static void zfs_boot_pass(void);
 static void domain_mkdirs(void);
 static void linux_abi_mounts(void);
 static void linux_data_mounts(void);
+static void freebsd_root_mounts(void);
 #endif
 static void do_potential_fsck(void);
 static bool path_check(const char *path);
@@ -2481,6 +2482,9 @@ system_specific_bootstrap(bool sflag)
 	 * module and a chrooted user's shell read. After the ABI mounts so the
 	 * emul root exists. */
 	linux_data_mounts();
+	/* The FreeBSD root, when nextbsd-freebsd-bootstrap(8) has built one
+	 * (nextbsd/nextbsd#926). Its ZFS dataset is mounted by now. */
+	freebsd_root_mounts();
 #endif
 
 	if (path_check("/usr/libexec/dirhelper")) {
@@ -4159,7 +4163,7 @@ linux_mount(const char *fstype, const char *source, const char *path, const char
 		return;
 	}
 	if (fwexec(argv, NULL) == -1) {
-		launchctl_log(LOG_ERR, "Linux ABI: mount -t %s %s failed", fstype, path);
+		launchctl_log(LOG_ERR, "compat: mount -t %s %s failed", fstype, path);
 	}
 }
 
@@ -4473,21 +4477,16 @@ linux_nested_mounts(const char *emul, const char *data)
 	}
 }
 
+/* /Local and /Network, and what is mounted under /Local, into a compat
+ * root: the Linux root, or the FreeBSD root. */
 static void
-linux_data_mounts(void)
+compat_data_mounts(const char *emul)
 {
-	char root[MAXPATHLEN], emul[MAXPATHLEN], path[MAXPATHLEN];
+	char path[MAXPATHLEN];
 	struct stat st;
-	size_t len = sizeof(root);
 	static const char *const data[] = { "/Local", "/Network" };
 	size_t i;
 
-	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) != 0 || root[0] != '/') {
-		return;
-	}
-	if (realpath(root, emul) == NULL) {
-		return;
-	}
 	for (i = 0; i < nitems(data); i++) {
 		if (stat(data[i], &st) != 0 || !S_ISDIR(st.st_mode)) {
 			continue;		/* no such domain on this host */
@@ -4495,12 +4494,66 @@ linux_data_mounts(void)
 		(void)snprintf(path, sizeof(path), "%s%s", emul, data[i]);
 		bootstrap_mkdirs(path);
 		linux_mount("nullfs", data[i], path, "nocover");
-		/* Only inside a mount that worked: the Linux root's own
-		 * directory of that name is not the place for these. */
+		/* Only inside a mount that worked: the root's own directory
+		 * of that name is not the place for these. */
 		if (strcmp(data[i], "/Local") == 0 && linux_is_mounted(path, "nullfs")) {
 			linux_nested_mounts(emul, data[i]);
 		}
 	}
+}
+
+static void
+linux_data_mounts(void)
+{
+	char root[MAXPATHLEN], emul[MAXPATHLEN];
+	size_t len = sizeof(root);
+
+	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) != 0 || root[0] != '/') {
+		return;
+	}
+	if (realpath(root, emul) == NULL) {
+		return;
+	}
+	compat_data_mounts(emul);
+}
+
+/*
+ * The FreeBSD root (nextbsd/nextbsd#924, #926): FreeBSD's own base system at
+ * /compat/freebsd, built by nextbsd-freebsd-bootstrap(8), that stock FreeBSD
+ * programs run from with chroot. It gets what the Linux root gets, minus the
+ * Linux ABI file systems: devfs and fdescfs, the real /tmp (which carries the
+ * X11 socket), and /Local, /Network and the homes under /Local.
+ *
+ * Only when a root is there: the bootstrap's record file says so. Nothing is
+ * created otherwise, so a computer without a FreeBSD root has no
+ * /compat/freebsd at all.
+ */
+#define	FREEBSD_ROOT		"/compat/freebsd"
+#define	FREEBSD_ROOT_RECORD	FREEBSD_ROOT "/.nextbsd-freebsd-root"
+
+static void
+freebsd_root_mounts(void)
+{
+	char root[MAXPATHLEN], path[MAXPATHLEN], tmp[MAXPATHLEN];
+
+	if (!path_check(FREEBSD_ROOT_RECORD) || realpath(FREEBSD_ROOT, root) == NULL) {
+		return;
+	}
+
+	(void)snprintf(path, sizeof(path), "%s/dev", root);
+	bootstrap_mkdirs(path);
+	linux_mount("devfs", "devfs", path, "nocover");
+
+	(void)snprintf(path, sizeof(path), "%s/dev/fd", root);
+	linux_mount("fdescfs", "fdescfs", path, "nocover");
+
+	if (realpath("/tmp", tmp) != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/tmp", root);
+		bootstrap_mkdirs(path);
+		linux_mount("nullfs", tmp, path, "nocover");
+	}
+
+	compat_data_mounts(root);
 }
 #endif
 
