@@ -27,6 +27,11 @@
  *   devices    /dev/sndstat, read again every two seconds: kernel devices
  *              (pcmN) and userspace ones (dsp.btN, a Bluetooth headset's
  *              mixer). Our own /dev/dsp is left out.
+ *   empty      an output whose dev.pcm.N.connected is 0 (an HDMI port
+ *              with no display, Raspberry Pi 5) is neither chosen,
+ *              built-in nor a fallback while an output that is connected
+ *              exists; it is used again once a display is plugged in.
+ *              Units without that sysctl count as connected.
  *   headsets   bluetoothd runs a mixer per headset and publishes it in
  *              State:/Bluetooth/Device/<addr>/Audio (Node "dsp.btN",
  *              HandsFree); the device's Name names it. With bluetoothd's
@@ -97,10 +102,12 @@ struct device {
 	int	unit;		/* pcm unit; -1 for a userspace device */
 	bool	play;
 	bool	record;
+	bool	connected;	/* dev.pcm.N.connected, true if it has none */
 };
 
 static struct device	devs[MAX_DEVICES];
 static int		ndevs;
+static bool		skip_empty;	/* a connected output exists */
 static int		boot_unit = -1;	/* the kernel's default at start */
 static char		want_out[176], want_in[176];	/* from the prefs */
 static char		cur_out[64], cur_in[64];	/* the mixer's, dsp paths */
@@ -268,6 +275,26 @@ headset_for(const char *node)
 /* ---- devices (/dev/sndstat) ---- */
 
 /*
+ * The Pi 5's vc4 HDMI driver registers a pcm for each port whether or not
+ * a display is there; only this sysctl says which one has speakers behind
+ * it. Drivers without it are taken at their word.
+ */
+static bool
+unit_connected(int unit)
+{
+	char oid[64];
+	int v;
+	size_t len = sizeof(v);
+
+	if (unit < 0)
+		return (true);
+	snprintf(oid, sizeof(oid), "dev.pcm.%d.connected", unit);
+	if (sysctlbyname(oid, &v, &len, NULL, 0) != 0)
+		return (true);
+	return (v != 0);
+}
+
+/*
  * "pcm7: <Focusrite Scarlett Solo USB> (play/rec) default" and, under
  * "Installed devices from userspace:", "dsp.bt0: <...> (play)".
  */
@@ -323,8 +350,10 @@ scan_devices(struct device *out, int max)
 		if (strncmp(d->ident, "pcm", 3) == 0) {
 			d->unit = atoi(d->ident + 3);
 			snprintf(d->dsp, sizeof(d->dsp), "/dev/dsp%d", d->unit);
+			d->connected = unit_connected(d->unit);
 		} else {
 			d->unit = -1;
+			d->connected = true;
 			snprintf(d->dsp, sizeof(d->dsp), "/dev/%s", d->ident);
 		}
 		if (!d->play && !d->record)
@@ -344,6 +373,52 @@ scan_devices(struct device *out, int max)
 	return (n);
 }
 
+/*
+ * Whether empty outputs are skipped this scan, and a log line for each
+ * unit whose port empties or fills, so audiod.log tells why one is passed
+ * over without repeating it every scan.
+ */
+static void
+note_connected(void)
+{
+	static uint64_t logged;	/* units logged as empty */
+	uint64_t now = 0;
+	int i;
+
+	skip_empty = false;
+	for (i = 0; i < ndevs; i++)
+		if (devs[i].play && devs[i].connected)
+			skip_empty = true;
+	for (i = 0; i < ndevs; i++) {
+		const struct device *d = &devs[i];
+
+		if (!d->play || d->unit < 0 || d->unit >= 64)
+			continue;
+		if (!d->connected)
+			now |= (uint64_t)1 << d->unit;
+		if (((now ^ logged) & ((uint64_t)1 << d->unit)) == 0)
+			continue;
+		if (!d->connected)
+			xlog("%s (%s): dev.pcm.%d.connected is 0, nothing on "
+			    "its port; %s", d->ident, d->name, d->unit,
+			    skip_empty ? "skipped as an output" :
+			    "no output is connected, so not skipped");
+		else
+			xlog("%s (%s): dev.pcm.%d.connected is 1 again",
+			    d->ident, d->name, d->unit);
+	}
+	logged = now;
+}
+
+/* An output with nothing on its port only when there's no other. */
+static bool
+usable(const struct device *d, bool play)
+{
+	if (!play)
+		return (d->record);
+	return (d->play && (d->connected || !skip_empty));
+}
+
 static const struct device *
 find_by_name(const char *name, bool play)
 {
@@ -352,8 +427,7 @@ find_by_name(const char *name, bool play)
 	if (name[0] == '\0')
 		return (NULL);
 	for (i = 0; i < ndevs; i++)
-		if ((play ? devs[i].play : devs[i].record) &&
-		    strcmp(devs[i].name, name) == 0)
+		if (usable(&devs[i], play) && strcmp(devs[i].name, name) == 0)
 			return (&devs[i]);
 	return (NULL);
 }
@@ -365,7 +439,7 @@ find_by_unit(int unit, bool play)
 
 	for (i = 0; i < ndevs; i++)
 		if (devs[i].unit == unit && unit >= 0 &&
-		    (play ? devs[i].play : devs[i].record))
+		    usable(&devs[i], play))
 			return (&devs[i]);
 	return (NULL);
 }
@@ -376,7 +450,7 @@ first(bool play)
 	int i;
 
 	for (i = 0; i < ndevs; i++)
-		if (play ? devs[i].play : devs[i].record)
+		if (usable(&devs[i], play))
 			return (&devs[i]);
 	return (NULL);
 }
@@ -679,6 +753,7 @@ resolve_and_apply(const char *why)
 
 	read_headsets();
 	ndevs = scan_devices(devs, MAX_DEVICES);
+	note_connected();
 	note_headsets();
 	o = auto_node[0] != '\0' ? find_by_ident(auto_node) : NULL;
 	if (o == NULL)
