@@ -31,6 +31,8 @@ With no arguments,
 opens a login shell in the root: your shell when the root has it, otherwise
 FreeBSD's
 .Pa /bin/sh .
+The root has FreeBSD's zsh, with NextBSD's settings and plugins, so NextBSD's
+default shell works there as it does outside.
 With
 .Cm run ,
 it runs one program and exits with its status.
@@ -70,11 +72,15 @@ runs FreeBSD's
 for the root, to install, upgrade and remove FreeBSD packages.
 It changes the root for every user, so it must be run as root (with
 .Xr sudo 8 ) .
-It runs in a short-lived
-.Xr jail 8
-on the root that reports FreeBSD as the operating system, so
+It runs
 .Xr pkg 8
-fetches FreeBSD's packages and their install scripts see FreeBSD.
+inside the root with
+.Xr chroot 8 ;
+the root's repository files name FreeBSD's ABI, so it fetches FreeBSD's
+packages although the kernel reports NextBSD.
+Package install scripts that read
+.Xr uname 1
+see NextBSD.
 The repositories are the root's own, in
 .Pa /compat/freebsd/usr/local/etc/pkg/repos :
 FreeBSD's packages
@@ -85,6 +91,16 @@ The first run bootstraps FreeBSD's
 .Xr pkg 8
 in the root, which then owns the root's package database; it takes several
 minutes, while it reads FreeBSD's package catalogue.
+.Pp
+Programs for X11 run on XLibre: the root shares
+.Pa /tmp ,
+where the X server's socket is, and the home folder with its
+.Pa .Xauthority .
+They use NextBSD's fonts from
+.Pa /System/Library/Fonts ,
+.Pa /Local/Library/Fonts
+and
+.Pa ~/Library/Fonts .
 .Sh EXIT STATUS
 With
 .Cm run ,
@@ -98,7 +114,6 @@ exits 1 when there is no FreeBSD root, and 64 on a usage error.
 .Dl nextbsd-freebsd run jq --version
 .Sh SEE ALSO
 .Xr chroot 8 ,
-.Xr jail 8 ,
 .Xr nextbsd-freebsd-bootstrap 8
 .Sh CAVEATS
 Most users enter the root with

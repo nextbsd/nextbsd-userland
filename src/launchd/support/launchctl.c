@@ -4522,7 +4522,8 @@ linux_data_mounts(void)
  * /compat/freebsd, built by nextbsd-freebsd-bootstrap(8), that stock FreeBSD
  * programs run from with chroot. It gets what the Linux root gets, minus the
  * Linux ABI file systems: devfs and fdescfs, the real /tmp (which carries the
- * X11 socket), and /Local, /Network and the homes under /Local.
+ * X11 socket), /Local, /Network and the homes under /Local, NextBSD's
+ * user lookup module and NextBSD's fonts.
  *
  * Only when a root is there: the bootstrap's record file says so. Nothing is
  * created otherwise, so a computer without a FreeBSD root has no
@@ -4531,6 +4532,7 @@ linux_data_mounts(void)
 #define	FREEBSD_ROOT		"/compat/freebsd"
 #define	FREEBSD_ROOT_RECORD	FREEBSD_ROOT "/.nextbsd-freebsd-root"
 #define	NSS_DS_MODULE		"/usr/lib/nss_directory_services.so.1"
+#define	SYSTEM_FONTS		"/System/Library/Fonts"
 
 static void
 freebsd_root_mounts(void)
@@ -4564,6 +4566,16 @@ freebsd_root_mounts(void)
 	(void)snprintf(path, sizeof(path), "%s" NSS_DS_MODULE, root);
 	if (path_check(NSS_DS_MODULE) && path_check(path)) {
 		linux_mount("nullfs", NSS_DS_MODULE, path, "ro");
+	}
+
+	/* NextBSD's fonts, read-only, for FreeBSD's Fontconfig in the root
+	 * (nextbsd/nextbsd#930); the bootstrap's conf.d file names them.
+	 * /Local/Library/Fonts and the homes' Library/Fonts come with the
+	 * /Local mount above. */
+	if (path_check(SYSTEM_FONTS)) {
+		(void)snprintf(path, sizeof(path), "%s" SYSTEM_FONTS, root);
+		bootstrap_mkdirs(path);
+		linux_mount("nullfs", SYSTEM_FONTS, path, "ro");
 	}
 }
 #endif
