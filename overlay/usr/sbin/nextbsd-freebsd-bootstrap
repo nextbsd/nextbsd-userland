@@ -30,6 +30,7 @@ ROOT=/compat/freebsd
 MARK=.nextbsd-freebsd-root
 FOREIGN=.nextbsd-foreign-root
 NSS_MODULE=/usr/lib/nss_directory_services.so.1
+SYSTEM_FONTS=/System/Library/Fonts
 PKG=/usr/sbin/pkg
 FETCH=/usr/bin/fetch
 ZFS=/sbin/zfs
@@ -278,6 +279,27 @@ rpc: files
 EOF
 }
 
+# Desktop programs in the root (nextbsd/nextbsd#930). FreeBSD's base has no
+# fonts and FreeBSD's Fontconfig knows only /usr/local/share/fonts, so GTK
+# lays text out with no font at all. This conf.d file, read by the root's
+# Fontconfig once a package installs it, adds NextBSD's fonts (mounted
+# read-only at the same path), the computer's and the user's. No font or
+# freedesktop.org data is copied into the root.
+write_desktop() {
+	conf=$ROOT/usr/local/etc/fonts/conf.d
+	mkdir -p "$conf"
+	cat >"$conf/50-nextbsd-fonts.conf" <<'EOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- Written by nextbsd-freebsd-bootstrap: NextBSD's fonts in the FreeBSD root. -->
+<fontconfig>
+  <dir>/System/Library/Fonts</dir>
+  <dir>/Local/Library/Fonts</dir>
+  <dir>~/Library/Fonts</dir>
+</fontconfig>
+EOF
+}
+
 write_mark() {
 	cat >"$ROOT/$MARK" <<EOF
 # Written by nextbsd-freebsd-bootstrap. The FreeBSD release this root was
@@ -322,6 +344,11 @@ mount_all() {
 	done
 	# NextBSD's users and groups: the host's lookup module, read-only.
 	[ -e "$ROOT$NSS_MODULE" ] && mount_one nullfs "$NSS_MODULE" "$ROOT$NSS_MODULE" ro
+	# NextBSD's fonts, read-only, for Fontconfig in the root.
+	if [ -d "$SYSTEM_FONTS" ]; then
+		mkdir -p "$ROOT$SYSTEM_FONTS"
+		mount_one nullfs "$SYSTEM_FONTS" "$ROOT$SYSTEM_FONTS" ro
+	fi
 	is_mounted "$ROOT/Local" || return 0
 	mount -p | awk -v r="$ROOT/" 'index($2, "/Local/") == 1 && index($2, r) != 1 { print $2 }' |
 	while read -r d; do
@@ -361,6 +388,7 @@ make_root
 write_repos
 install_base
 write_users
+write_desktop
 write_mark
 rm -rf "$REPOS"
 verify

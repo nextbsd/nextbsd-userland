@@ -85,6 +85,16 @@ The first run bootstraps FreeBSD's
 .Xr pkg 8
 in the root, which then owns the root's package database; it takes several
 minutes, while it reads FreeBSD's package catalogue.
+.Pp
+Programs for X11 run on XLibre: the root shares
+.Pa /tmp ,
+where the X server's socket is, and the home folder with its
+.Pa .Xauthority .
+They use NextBSD's fonts from
+.Pa /System/Library/Fonts ,
+.Pa /Local/Library/Fonts
+and
+.Pa ~/Library/Fonts .
 .Sh EXIT STATUS
 With
 .Cm run ,
