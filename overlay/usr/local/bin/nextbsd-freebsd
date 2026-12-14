@@ -105,10 +105,14 @@ here=$(pwd -L 2>/dev/null) || here=
 [ -n "$here" ] && [ -d "$ROOT$here" ] || here=$(pwd -P 2>/dev/null) || here=
 [ -n "$here" ] && [ -d "$ROOT$here" ] || here=$home
 
-# The user's shell when the root has it (FreeBSD's base has no zsh), else
-# FreeBSD's /bin/sh.
+# The user's shell when the root has it, at the same path or, installed as a
+# FreeBSD package, in /usr/local/bin (FreeBSD's base has no zsh, NextBSD's
+# default); else FreeBSD's /bin/sh.
 shell=${SHELL:-/bin/sh}
-[ -x "$ROOT$shell" ] || shell=/bin/sh
+if [ ! -x "$ROOT$shell" ]; then
+	shell=/usr/local/bin/${shell##*/}
+	[ -x "$ROOT$shell" ] || shell=/bin/sh
+fi
 
 # The cleaned environment. DBUS_SESSION_BUS_ADDRESS=disabled: keeps GLib and
 # libdbus from trying to start a session bus, which NextBSD doesn't run.
