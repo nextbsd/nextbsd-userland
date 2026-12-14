@@ -31,6 +31,8 @@ MARK=.nextbsd-freebsd-root
 FOREIGN=.nextbsd-foreign-root
 NSS_MODULE=/usr/lib/nss_directory_services.so.1
 SYSTEM_FONTS=/System/Library/Fonts
+# zsh and the plugins NextBSD's zshrc loads.
+SHELL_PACKAGES="zsh zsh-autosuggestions zsh-syntax-highlighting"
 PKG=/usr/sbin/pkg
 FETCH=/usr/bin/fetch
 ZFS=/sbin/zfs
@@ -317,6 +319,37 @@ write_desktop() {
 EOF
 }
 
+# NextBSD's shell in the root, as nextbsd-linux-bootstrap does for the Linux
+# root: FreeBSD's zsh and the two plugins NextBSD's zshrc loads, and NextBSD's
+# global zsh settings. Users' login shell is /bin/zsh, which FreeBSD's base
+# doesn't have, so /bin/zsh links to the package's /usr/local/bin/zsh
+# (relative, so it resolves the same from NextBSD and inside the root); that
+# serves nextbsd-freebsd and anything in the root that starts a user's shell.
+# FreeBSD's zsh reads its settings from /usr/local/etc; NextBSD's zshrc loads
+# the plugins from /usr/share/zsh/plugins, linked to the packages' folders.
+# Needs the network and the root's devfs; if it fails the root works with
+# /bin/sh, and `sudo nextbsd-freebsd pkg install zsh` adds zsh later.
+install_shell() {
+	[ -r /etc/resolv.conf ] && cp -f /etc/resolv.conf "$ROOT/etc/resolv.conf"
+	info "installing zsh in the root (FreeBSD's pkg, zsh and its plugins)"
+	if ! env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+	    chroot "$ROOT" /bin/sh -c 'ASSUME_ALWAYS_YES=yes /usr/sbin/pkg bootstrap -r FreeBSD >/dev/null &&
+	    ASSUME_ALWAYS_YES=yes /usr/local/sbin/pkg install -q -r FreeBSD $1' sh "$SHELL_PACKAGES"; then
+		info "warn: couldn't install zsh; the root's shell is /bin/sh until: sudo nextbsd-freebsd pkg install zsh"
+		return 0
+	fi
+	[ -e "$ROOT/bin/zsh" ] || [ -L "$ROOT/bin/zsh" ] || ln -s ../usr/local/bin/zsh "$ROOT/bin/zsh"
+	for f in zshenv zprofile zshrc; do
+		[ -f "/etc/$f" ] && cp -f "/etc/$f" "$ROOT/usr/local/etc/$f"
+	done
+	mkdir -p "$ROOT/usr/share/zsh/plugins"
+	for p in zsh-autosuggestions zsh-syntax-highlighting; do
+		[ -d "$ROOT/usr/local/share/$p" ] || continue
+		[ -e "$ROOT/usr/share/zsh/plugins/$p" ] || ln -s "../../../local/share/$p" "$ROOT/usr/share/zsh/plugins/$p"
+	done
+	info "zsh: $(chroot "$ROOT" /bin/zsh -c 'echo $ZSH_VERSION'), with NextBSD's settings and plugins"
+}
+
 write_mark() {
 	cat >"$ROOT/$MARK" <<EOF
 # Written by nextbsd-freebsd-bootstrap. The FreeBSD release this root was
@@ -410,4 +443,5 @@ write_mark
 rm -rf "$REPOS"
 verify
 mount_all
+install_shell
 info "done: $ROOT is FreeBSD $RELEASE ($ARCH)"
