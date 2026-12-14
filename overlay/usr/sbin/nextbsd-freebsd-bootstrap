@@ -1,0 +1,305 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# nextbsd-freebsd-bootstrap(8): build the FreeBSD root at /compat/freebsd that
+# stock FreeBSD programs run from (nextbsd/nextbsd#924, #925). Run as root.
+#
+# The root is FreeBSD's own base system from pkgbase, installed with the
+# host's pkg the way Server.app's jails install theirs
+# (src/serveradmin/jail.c, jail_pkg): pkg -r ROOT with ABI, OSVERSION and
+# IGNORE_OSVERSION set, because uname says NextBSD 27 and pkg would otherwise
+# ask for NextBSD packages.
+#
+# The release is the host's FreeBSDRelease (sw_vers -freebsdRelease), the
+# FreeBSD the NextBSD base is synced to; uname is not used. It falls back to
+# freebsd-version -u. The root records what it was built from in
+# /compat/freebsd/.nextbsd-freebsd-root.
+#
+# On ZFS the root is its own dataset, <pool>/compat/freebsd, outside the boot
+# environments, so it can be snapshotted, rolled back and kept across
+# upgrades. Elsewhere (the live system) it is a plain directory.
+#
+# Host tools are base only: pkg, fetch, zfs, chflags. Nothing runs from
+# /usr/local.
+
+set -eu
+# No file name globbing: package globs are passed to pkg as they are.
+set -f
+
+ROOT=/compat/freebsd
+MARK=.nextbsd-freebsd-root
+FOREIGN=.nextbsd-foreign-root
+PKG=/usr/sbin/pkg
+FETCH=/usr/bin/fetch
+ZFS=/sbin/zfs
+# Kept across rebuilds so a new root doesn't download everything again.
+CACHE=${FREEBSD_PKG_CACHE:-/var/cache/nextbsd-freebsd/pkg}
+# FreeBSD's smallest base for a root that boots nothing: no boot loader,
+# kernel tools or firmware. The libraries ported programs link to come on
+# top (LIB_GLOBS), without their debug, development and 32-bit parts.
+SET=FreeBSD-set-minimal-jail
+LIB_GLOBS="FreeBSD-lib* FreeBSD-*-lib"
+
+die()  { printf 'nextbsd-freebsd-bootstrap: %s\n' "$*" >&2; exit 1; }
+info() { printf 'nextbsd-freebsd-bootstrap: %s\n' "$*"; }
+
+usage() {
+	cat <<'EOF'
+usage: nextbsd-freebsd-bootstrap [-f]
+       nextbsd-freebsd-bootstrap -h
+
+Builds the FreeBSD root at /compat/freebsd: FreeBSD's own base system, at
+the release this NextBSD is synced to, that FreeBSD programs run from. Run
+it as root.
+
+An existing root is erased first, with everything installed in it. In a
+terminal you are asked to confirm; elsewhere -f is required.
+
+  -f, --force   erase an existing root without asking
+  -h, --help    show this and change nothing
+EOF
+}
+
+# --- the release ---------------------------------------------------------
+
+# 15.1-RELEASE: the host's FreeBSDRelease, without a patch level.
+host_release() {
+	r=$(/usr/bin/sw_vers -freebsdRelease 2>/dev/null || true)
+	[ -n "$r" ] || r=$(/bin/freebsd-version -u 2>/dev/null || true)
+	r=${r%%-p[0-9]*}
+	case $r in
+	[0-9]*.[0-9]*-*) printf '%s' "$r" ;;
+	*) die "can't tell which FreeBSD release this NextBSD is synced to (sw_vers -freebsdRelease)" ;;
+	esac
+}
+
+set_release() {
+	RELEASE=$(host_release)
+	ver=${RELEASE%%-*}
+	MAJOR=${ver%%.*}
+	MINOR=${ver#*.}
+	ARCH=$(/sbin/sysctl -n hw.machine_arch)
+	ABI=FreeBSD:$MAJOR:$ARCH
+	OSVERSION=$(printf '%d%02d000' "$MAJOR" "$MINOR")
+	REPO=base_release_$MINOR
+	KEYS=/usr/share/keys/pkgbase-$MAJOR
+	[ -d "$KEYS" ] || die "no FreeBSD $MAJOR signing keys at $KEYS"
+}
+
+# --- where the root lives ------------------------------------------------
+
+# The ZFS dataset for the root, or nothing when / isn't on ZFS.
+root_dataset() {
+	rootds=$("$ZFS" list -H -o name / 2>/dev/null || true)
+	[ -n "$rootds" ] || return 0
+	printf '%s/compat/freebsd' "${rootds%%/*}"
+}
+
+ds_exists() { "$ZFS" list -H -o name "$1" >/dev/null 2>&1; }
+
+is_mounted() {
+	mount -p 2>/dev/null | awk -v p="$1" '$2 == p { f = 1 } END { exit f ? 0 : 1 }'
+}
+
+# Mounts inside the root (not the root's own dataset), deepest first.
+mounts_inside() {
+	mount -p 2>/dev/null | awk -v r="$ROOT/" 'index($2, r) == 1 { s = $2 "\n" s } END { printf "%s", s }'
+}
+
+has_root() {
+	[ -e "$ROOT/$MARK" ] || [ -e "$ROOT/bin/freebsd-version" ]
+}
+
+# nextbsd/nextbsd#907: erasing an existing root needs -f or a typed "yes".
+confirm_erase() {
+	[ "$FORCE" = 1 ] && return 0
+	has_root || return 0
+	[ -t 0 ] || die "$ROOT already has a FreeBSD root; run with -f to erase it and build a new one"
+	printf 'nextbsd-freebsd-bootstrap: %s already has a FreeBSD root.\n' "$ROOT"
+	printf 'Erase it, with everything installed in it, and build a new one? Type yes to continue: '
+	answer=
+	read -r answer || answer=
+	[ "$answer" = yes ] || die "not erased: $ROOT is unchanged"
+}
+
+# Unmount what is mounted inside the root; stop if anything stays mounted,
+# so nothing is ever erased through a live mount.
+unmount_inside() {
+	for m in $(mounts_inside); do
+		umount "$m" 2>/dev/null || true
+	done
+	left=$(mounts_inside | tr '\n' ' ')
+	[ -z "$left" ] || die "stopped: still mounted inside $ROOT (a process there holds it): $left"
+}
+
+teardown() {
+	[ -e "$ROOT" ] || return 0
+	unmount_inside
+	ds=$(root_dataset)
+	if [ -n "$ds" ] && ds_exists "$ds"; then
+		info "erasing $ds"
+		"$ZFS" destroy -r "$ds" || die "zfs destroy -r $ds failed"
+	elif [ -d "$ROOT" ]; then
+		# A directory that isn't a FreeBSD root and isn't empty is someone's.
+		if ! has_root && [ -n "$(ls -A "$ROOT")" ]; then
+			die "$ROOT holds files but no FreeBSD root; move them away first"
+		fi
+		info "erasing $ROOT"
+		# base files carry the system-immutable flag (schg).
+		chflags -R noschg "$ROOT" 2>/dev/null || true
+		rm -rf "$ROOT" || die "could not erase $ROOT"
+	fi
+}
+
+make_root() {
+	ds=$(root_dataset)
+	if [ -n "$ds" ]; then
+		parent=${ds%/*}
+		# <pool>/compat holds datasets only: it never mounts over the boot
+		# environment's /compat (where /compat/linux lives).
+		ds_exists "$parent" ||
+			"$ZFS" create -o canmount=off -o mountpoint=/compat "$parent" ||
+			die "zfs create $parent failed"
+		"$ZFS" create -o mountpoint="$ROOT" "$ds" || die "zfs create $ds failed"
+		info "created $ds at $ROOT"
+	else
+		mkdir -p "$ROOT"
+		info "/ isn't on ZFS: $ROOT is a plain directory"
+	fi
+}
+
+# --- pkgbase -------------------------------------------------------------
+
+# The host pkg.FreeBSD.org redirects to, as https://host, or nothing.
+# Talking to it directly is several times faster (nextbsd-userland#712).
+base_cdn() {
+	"$FETCH" -v -T 15 -o /dev/null \
+	    "https://pkg.FreeBSD.org/$ABI/$REPO/meta.conf" 2>&1 |
+	    sed -n 's#.* redirect to \(https://[^/]*\)/.*#\1#p' | head -1
+}
+
+# The root's own repository files, in FreeBSD's usual place, for pkg inside
+# the root later (nextbsd-freebsd pkg, nextbsd/nextbsd#929).
+write_repos() {
+	repos=$ROOT/usr/local/etc/pkg/repos
+	mkdir -p "$repos"
+	base_conf "pkg+https://pkg.FreeBSD.org/\${ABI}/$REPO" srv >"$repos/FreeBSD-base.conf"
+	cat >"$repos/FreeBSD.conf" <<'EOF'
+# Written by nextbsd-freebsd-bootstrap: FreeBSD's packages (ports).
+FreeBSD: {
+  url: "pkg+https://pkg.FreeBSD.org/${ABI}/quarterly",
+  mirror_type: "srv",
+  signature_type: "fingerprints",
+  fingerprints: "/usr/share/keys/pkg",
+  enabled: yes
+}
+EOF
+	# For the bootstrap itself: the base repository only, from the CDN
+	# host when there is one. Removed at the end.
+	REPOS=$(mktemp -d /tmp/nextbsd-freebsd-bootstrap.XXXXXX)
+	cdn=$(base_cdn || true)
+	if [ -n "$cdn" ]; then
+		base_conf "$cdn/\${ABI}/$REPO" none >"$REPOS/FreeBSD-base.conf"
+	else
+		cp "$repos/FreeBSD-base.conf" "$REPOS/"
+	fi
+}
+
+base_conf() {	# base_conf <url> <mirror_type>
+	cat <<EOF
+# Written by nextbsd-freebsd-bootstrap: FreeBSD $RELEASE's base system.
+FreeBSD-base: {
+  url: "$1",
+  mirror_type: "$2",
+  signature_type: "fingerprints",
+  fingerprints: "/usr/share/keys/pkgbase-$MAJOR",
+  enabled: yes
+}
+EOF
+}
+
+rpkg() {
+	"$PKG" -r "$ROOT" -R "$REPOS" \
+	    -o REPOS_DIR="$REPOS" -o ABI="$ABI" -o OSVERSION="$OSVERSION" \
+	    -o IGNORE_OSVERSION=yes -o PKG_CACHEDIR="$CACHE" -o ASSUME_ALWAYS_YES=yes \
+	    "$@"
+}
+
+install_base() {
+	mkdir -p "$CACHE"
+	# NextBSD's pkg keeps packages that aren't NextBSD's under /usr/local
+	# and /var, except in a root marked as not NextBSD's own (pkg patch
+	# 0008, the same marker serveradmin writes into the jails' base). It
+	# stays, for upgrades.
+	printf '# FreeBSD, not NextBSD: see nextbsd-freebsd-bootstrap(8).\n' >"$ROOT/$FOREIGN"
+	# pkg -r reads the repository keys inside the root it fills (as
+	# serveradmin does for the jails' base); the base packages then own them.
+	mkdir -p "$ROOT/usr/share/keys"
+	cp -R "$KEYS" "$ROOT/usr/share/keys/" || die "could not copy $KEYS into the root"
+	info "FreeBSD $RELEASE ($ABI), repository $REPO"
+	rpkg update -r FreeBSD-base || die "pkg update failed"
+	libs=$(rpkg rquery -r FreeBSD-base -g '%n' $LIB_GLOBS |
+	    grep -v -e '-dbg' -e '-dev' -e '-lib32' -e '-man$' | sort -u) || true
+	[ -n "$libs" ] || die "the $REPO repository lists no library packages"
+	info "installing $SET and $(printf '%s\n' "$libs" | wc -l | tr -d ' ') library packages"
+	# shellcheck disable=SC2086
+	rpkg install -r FreeBSD-base "$SET" $libs || die "pkg install failed"
+	# The root has no ports packages yet; their index comes with the first
+	# install (nextbsd-freebsd pkg, nextbsd/nextbsd#929).
+}
+
+write_mark() {
+	cat >"$ROOT/$MARK" <<EOF
+# Written by nextbsd-freebsd-bootstrap. The FreeBSD release this root was
+# built from; nextbsd-freebsd-bootstrap upgrade moves it on.
+RELEASE=$RELEASE
+ARCH=$ARCH
+ABI=$ABI
+REPOSITORY=$REPO
+BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+}
+
+verify() {
+	got=$(chroot "$ROOT" /bin/freebsd-version -u 2>/dev/null) ||
+	    die "verify: chroot $ROOT /bin/freebsd-version failed"
+	[ "${got%%-p[0-9]*}" = "$RELEASE" ] ||
+	    die "verify: the root is $got, not $RELEASE"
+	chroot "$ROOT" /bin/sh -c 'exit 0' || die "verify: chroot $ROOT /bin/sh failed"
+	info "verify: $ROOT is FreeBSD $got"
+}
+
+# --- main ----------------------------------------------------------------
+
+FORCE=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	-h|--help)	usage; exit 0 ;;
+	-f|--force)	FORCE=1 ;;
+	--)		shift; break ;;
+	*)		usage >&2
+			printf 'nextbsd-freebsd-bootstrap: unknown option or argument: %s\n' "$1" >&2
+			exit 64 ;;
+	esac
+	shift
+done
+if [ $# -gt 0 ]; then
+	usage >&2
+	printf 'nextbsd-freebsd-bootstrap: unknown argument: %s\n' "$1" >&2
+	exit 64
+fi
+
+[ "$(id -u)" = 0 ] || die "must run as root"
+for t in "$PKG" "$FETCH"; do
+	[ -x "$t" ] || die "missing base tool: $t"
+done
+set_release
+confirm_erase
+teardown
+make_root
+write_repos
+install_base
+write_mark
+rm -rf "$REPOS"
+verify
+info "done: $ROOT is FreeBSD $RELEASE ($ARCH)"
