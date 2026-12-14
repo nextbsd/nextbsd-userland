@@ -13,6 +13,9 @@
 .Ar command
 .Op Ar argument ...
 .Nm
+.Cm pkg
+.Ar argument ...
+.Nm
 .Fl h
 .Sh DESCRIPTION
 .Nm
@@ -60,16 +63,42 @@ and
 is
 .Ql disabled:
 so programs don't try to start a session bus.
+.Pp
+.Cm pkg
+runs FreeBSD's
+.Xr pkg 8
+for the root, to install, upgrade and remove FreeBSD packages.
+It changes the root for every user, so it must be run as root (with
+.Xr sudo 8 ) .
+It runs in a short-lived
+.Xr jail 8
+on the root that reports FreeBSD as the operating system, so
+.Xr pkg 8
+fetches FreeBSD's packages and their install scripts see FreeBSD.
+The repositories are the root's own, in
+.Pa /compat/freebsd/usr/local/etc/pkg/repos :
+FreeBSD's packages
+.Pq Ql quarterly
+and FreeBSD's base system at the root's release.
+NextBSD's own repository and package database are never involved.
+The first run bootstraps FreeBSD's
+.Xr pkg 8
+in the root, which then owns the root's package database; it takes several
+minutes, while it reads FreeBSD's package catalogue.
 .Sh EXIT STATUS
 With
 .Cm run ,
-the program's exit status.
+the program's exit status; with
+.Cm pkg ,
+.Xr pkg 8 Ns 's.
 .Nm
 exits 1 when there is no FreeBSD root, and 64 on a usage error.
 .Sh EXAMPLES
-.Dl nextbsd-freebsd run freebsd-version -u
+.Dl sudo nextbsd-freebsd pkg install jq
+.Dl nextbsd-freebsd run jq --version
 .Sh SEE ALSO
 .Xr chroot 8 ,
+.Xr jail 8 ,
 .Xr nextbsd-freebsd-bootstrap 8
 .Sh CAVEATS
 Most users enter the root with

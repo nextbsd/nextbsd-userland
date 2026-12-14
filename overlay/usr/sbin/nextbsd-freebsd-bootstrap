@@ -180,15 +180,19 @@ base_cdn() {
 }
 
 # The root's own repository files, in FreeBSD's usual place, for pkg inside
-# the root later (nextbsd-freebsd pkg, nextbsd/nextbsd#929).
+# the root later (nextbsd-freebsd pkg, nextbsd/nextbsd#929). The host's pkg
+# installs the base once, here; from the first nextbsd-freebsd pkg on, the
+# root's own FreeBSD pkg owns the root's package database.
 write_repos() {
 	repos=$ROOT/usr/local/etc/pkg/repos
 	mkdir -p "$repos"
-	base_conf "pkg+https://pkg.FreeBSD.org/\${ABI}/$REPO" srv >"$repos/FreeBSD-base.conf"
-	cat >"$repos/FreeBSD.conf" <<'EOF'
-# Written by nextbsd-freebsd-bootstrap: FreeBSD's packages (ports).
+	base_conf "pkg+https://pkg.FreeBSD.org/$ABI/$REPO" srv >"$repos/FreeBSD-base.conf"
+	# The ABI is written out: pkg inside the root never asks the kernel.
+	cat >"$repos/FreeBSD.conf" <<EOF
+# Written by nextbsd-freebsd-bootstrap: FreeBSD's packages (ports), for
+# nextbsd-freebsd pkg. quarterly is FreeBSD's default; latest also works.
 FreeBSD: {
-  url: "pkg+https://pkg.FreeBSD.org/${ABI}/quarterly",
+  url: "pkg+https://pkg.FreeBSD.org/$ABI/quarterly",
   mirror_type: "srv",
   signature_type: "fingerprints",
   fingerprints: "/usr/share/keys/pkg",
