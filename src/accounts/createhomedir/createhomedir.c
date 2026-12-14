@@ -278,24 +278,18 @@ make_dataset(const char *dir, uid_t uid, gid_t gid)
 /*
  * A home with a file system of its own is not seen through the /Local that
  * launchctl mounts in the Linux root as the computer starts: nullfs does not
- * cross into it. Mount it there too (nextbsd/nextbsd#901), if /Local is.
+ * cross into it. Mount it there too (nextbsd/nextbsd#901), if /Local is, and
+ * in the FreeBSD root the same way (nextbsd/nextbsd#926).
  * Best effort: a home is a home without it.
  */
 static void
-linux_home(const char *dir)
+compat_home(const char *emul, const char *dir)
 {
-	char root[PATH_MAX], emul[PATH_MAX], path[PATH_MAX];
+	char path[PATH_MAX];
 	struct statfs sfs;
-	size_t len = sizeof(root);
 	pid_t pid;
 	int fd, st;
 
-	if (geteuid() != 0 || statfs(dir, &sfs) == -1 ||
-	    strcmp(sfs.f_mntonname, dir) != 0)
-		return;
-	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) == -1 ||
-	    realpath(root, emul) == NULL)
-		return;
 	(void)snprintf(path, sizeof(path), "%s/Local", emul);
 	if (statfs(path, &sfs) == -1 || strcmp(sfs.f_mntonname, path) != 0 ||
 	    strcmp(sfs.f_fstypename, "nullfs") != 0)
@@ -320,6 +314,24 @@ linux_home(const char *dir)
 	}
 	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
 		;
+}
+
+static void
+linux_home(const char *dir)
+{
+	char root[PATH_MAX], emul[PATH_MAX];
+	struct statfs sfs;
+	size_t len = sizeof(root);
+
+	if (geteuid() != 0 || statfs(dir, &sfs) == -1 ||
+	    strcmp(sfs.f_mntonname, dir) != 0)
+		return;
+	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) == 0 &&
+	    realpath(root, emul) != NULL)
+		compat_home(emul, dir);
+	if (access("/compat/freebsd/.nextbsd-freebsd-root", F_OK) == 0 &&
+	    realpath("/compat/freebsd", emul) != NULL)
+		compat_home(emul, dir);
 }
 
 static void

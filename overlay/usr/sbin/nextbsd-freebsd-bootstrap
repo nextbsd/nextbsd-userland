@@ -269,6 +269,35 @@ verify() {
 	info "verify: $ROOT is FreeBSD $got"
 }
 
+# --- the mounts ------------------------------------------------------------
+
+# What launchctl mounts at every boot (freebsd_root_mounts in launchctl.c,
+# nextbsd/nextbsd#926), so a new root works before the next restart: devfs,
+# fdescfs, the real /tmp, then /Local, /Network and what is mounted under
+# /Local (each home on ZFS is a dataset of its own).
+mount_one() {	# mount_one <type> <source> <path> <options>
+	is_mounted "$3" && return 0
+	mount -t "$1" -o "$4" "$2" "$3" || info "warn: mount -t $1 $3 failed"
+}
+
+mount_all() {
+	mkdir -p "$ROOT/dev" "$ROOT/tmp"
+	mount_one devfs devfs "$ROOT/dev" nocover
+	mount_one fdescfs fdescfs "$ROOT/dev/fd" nocover
+	mount_one nullfs "$(cd /tmp && pwd -P)" "$ROOT/tmp" nocover
+	for d in /Local /Network; do
+		[ -d "$d" ] || continue
+		mkdir -p "$ROOT$d"
+		mount_one nullfs "$d" "$ROOT$d" nocover
+	done
+	is_mounted "$ROOT/Local" || return 0
+	mount -p | awk -v r="$ROOT/" 'index($2, "/Local/") == 1 && index($2, r) != 1 { print $2 }' |
+	while read -r d; do
+		mount_one nullfs "$d" "$ROOT$d" nocover
+	done
+	info "$(mounts_inside | grep -c .) mounts inside $ROOT"
+}
+
 # --- main ----------------------------------------------------------------
 
 FORCE=0
@@ -302,4 +331,5 @@ install_base
 write_mark
 rm -rf "$REPOS"
 verify
+mount_all
 info "done: $ROOT is FreeBSD $RELEASE ($ARCH)"

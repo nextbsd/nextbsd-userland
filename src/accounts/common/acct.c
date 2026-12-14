@@ -555,18 +555,16 @@ acct_kill_uid(uid_t uid)
 #ifdef __FreeBSD__
 /*
  * A home's dataset can't be destroyed while the Linux root has it mounted
- * too (createhomedir and launchctl mount it there, nextbsd/nextbsd#901).
+ * too (createhomedir and launchctl mount it there, nextbsd/nextbsd#901), or
+ * the FreeBSD root (nextbsd/nextbsd#926).
  */
 static void
-unmount_linux_home(const char *home)
+unmount_compat_home(const char *emul, const char *home)
 {
-	char root[PATH_MAX], emul[PATH_MAX], path[PATH_MAX];
+	char path[PATH_MAX];
 	struct statfs sfs;
-	size_t len = sizeof(root);
 
-	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) == -1 ||
-	    realpath(root, emul) == NULL ||
-	    snprintf(path, sizeof(path), "%s%s", emul, home) >=
+	if (snprintf(path, sizeof(path), "%s%s", emul, home) >=
 	    (int)sizeof(path))
 		return;
 	if (statfs(path, &sfs) == -1 || strcmp(sfs.f_mntonname, path) != 0 ||
@@ -574,6 +572,19 @@ unmount_linux_home(const char *home)
 	    strcmp(sfs.f_mntfromname, home) != 0)
 		return;
 	(void)unmount(path, MNT_FORCE);
+}
+
+static void
+unmount_linux_home(const char *home)
+{
+	char root[PATH_MAX], emul[PATH_MAX];
+	size_t len = sizeof(root);
+
+	if (sysctlbyname("compat.linux.emul_path", root, &len, NULL, 0) == 0 &&
+	    realpath(root, emul) != NULL)
+		unmount_compat_home(emul, home);
+	if (realpath("/compat/freebsd", emul) != NULL)
+		unmount_compat_home(emul, home);
 }
 #endif
 
