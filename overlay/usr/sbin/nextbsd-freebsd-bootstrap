@@ -134,8 +134,25 @@ unmount_inside() {
 	[ -z "$left" ] || die "stopped: still mounted inside $ROOT (a process there holds it): $left"
 }
 
+# Stop before changing anything while a process or a jail still uses the
+# root: zfs destroy would fail half way, after the mounts inside are gone.
+# An ended jail lingers ("dying") until its network connections close, up to
+# a minute (2 x net.inet.tcp.msl), so wait for those.
+check_unused() {
+	waited=0
+	while /usr/sbin/jls -d path 2>/dev/null | grep -q "^$ROOT\(/\|\$\)"; do
+		[ "$waited" -ge 90 ] && die "a jail still uses $ROOT (jls -d); stop it, then run this again"
+		[ "$waited" = 0 ] && info "waiting for an ended jail on $ROOT to go away"
+		sleep 5
+		waited=$((waited + 5))
+	done
+	users=$(/usr/bin/fstat -f "$ROOT" 2>/dev/null | awk 'NR > 1 { print $2 " (pid " $3 ")" }' | sort -u | tr '\n' ' ')
+	[ -z "$users" ] || die "still in use by: $users; quit them, then run this again"
+}
+
 teardown() {
 	[ -e "$ROOT" ] || return 0
+	check_unused
 	unmount_inside
 	ds=$(root_dataset)
 	if [ -n "$ds" ] && ds_exists "$ds"; then
