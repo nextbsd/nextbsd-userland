@@ -1,0 +1,86 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd December 14, 2026
+.Dt NEXTBSD-FREEBSD 1
+.Os
+.Sh NAME
+.Nm nextbsd-freebsd
+.Nd run FreeBSD programs from the FreeBSD root
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Cm run
+.Ar command
+.Op Ar argument ...
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+runs FreeBSD programs from the FreeBSD root at
+.Pa /compat/freebsd ,
+which
+.Xr nextbsd-freebsd-bootstrap 8
+builds.
+They run as you, with your user name, home folder and groups.
+.Pp
+With no arguments,
+.Nm
+opens a login shell in the root: your shell when the root has it, otherwise
+FreeBSD's
+.Pa /bin/sh .
+With
+.Cm run ,
+it runs one program and exits with its status.
+.Pp
+It starts in the current folder when the root has it, otherwise in your
+home folder.
+Home folders,
+.Pa /Local ,
+.Pa /Network
+and
+.Pa /tmp
+are the same inside the root as outside.
+.Pp
+The environment is cleaned:
+.Ev HOME ,
+.Ev USER ,
+.Ev LOGNAME ,
+.Ev SHELL ,
+.Ev TERM ,
+.Ev LANG ,
+.Ev DISPLAY
+and
+.Ev XAUTHORITY
+are kept,
+.Ev PATH
+starts with the root's
+.Pa /usr/local/bin ,
+and
+.Ev DBUS_SESSION_BUS_ADDRESS
+is
+.Ql disabled:
+so programs don't try to start a session bus.
+.Sh EXIT STATUS
+With
+.Cm run ,
+the program's exit status.
+.Nm
+exits 1 when there is no FreeBSD root, and 64 on a usage error.
+.Sh EXAMPLES
+.Dl nextbsd-freebsd run freebsd-version -u
+.Sh SEE ALSO
+.Xr chroot 8 ,
+.Xr nextbsd-freebsd-bootstrap 8
+.Sh CAVEATS
+Most users enter the root with
+.Xr chroot 8 Ns 's
+.Fl n
+option, which keeps them from gaining privileges there, so setuid programs
+inside the root, such as
+.Xr ping 8
+and
+.Xr su 1 ,
+don't work for them.
+Members of the groups in the
+.Va security.bsd.unprivileged_chroot_escalate
+sysctl (wheel by default) enter without it.
