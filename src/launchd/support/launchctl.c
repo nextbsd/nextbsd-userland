@@ -86,6 +86,7 @@
 #include <ctype.h>
 #include <kenv.h>
 #include <md5.h>
+#include <libgeom.h>
 #endif
 
 #if HAVE_LIBAUDITD
@@ -171,6 +172,8 @@ static void loopback_setup_ipv4(void);
 static void loopback_setup_ipv6(void);
 static pid_t fwexec(const char *const *argv, int *wstatus);
 #ifdef __FreeBSD__
+static void growfs_boot_pass(void);
+static void growfs_log_flush(void);
 static void zfs_boot_pass(void);
 static void domain_mkdirs(void);
 static void linux_abi_mounts(void);
@@ -2431,6 +2434,9 @@ system_specific_bootstrap(bool sflag)
 	 * may mount under a dataset), the /tmp sweep below and anything that
 	 * reads /Local (nextbsd/nextbsd-userland#200). */
 	zfs_boot_pass();
+	/* The root file system's room on the medium, before anything uses
+	 * it (nextbsd/nextbsd#921). */
+	growfs_boot_pass();
 #endif
 
 #if !TARGET_OS_EMBEDDED
@@ -2528,6 +2534,10 @@ system_specific_bootstrap(bool sflag)
 	}
 
 	(void)posix_assumes_zero(load_and_unload_cmd(load_launchd_items_cnt, load_launchd_items));
+#ifdef __FreeBSD__
+	/* syslogd is one of the daemons just loaded. */
+	growfs_log_flush();
+#endif
 
 	/* See <rdar://problem/5066316>. */
 	if (!_launchctl_apple_internal) {
@@ -4164,6 +4174,309 @@ linux_mount(const char *fstype, const char *source, const char *path, const char
 	}
 	if (fwexec(argv, NULL) == -1) {
 		launchctl_log(LOG_ERR, "compat: mount -t %s %s failed", fstype, path);
+	}
+}
+
+/*
+ * Growing the root file system into the medium behind it
+ * (nextbsd/nextbsd#921).
+ *
+ * A disk image such as the Raspberry Pi's is only as large as its contents,
+ * so on a bigger card the rest stays unused. NextBSD has no rc.d, so
+ * FreeBSD's rc.d/growfs does not run; this does its job here, with the
+ * other one-time boot work, before the fstab pass and `load -D all`.
+ *
+ * Like growfs_enable on FreeBSD it is opt-in: an image that wants it ships
+ * GROWFS_PENDING, and the file is removed once the root file system fills
+ * its partition, so later boots stop at one stat. A disk someone partitioned
+ * by hand is never touched.
+ *
+ * The chain from the root file system to the disk comes from the GEOM tree
+ * at run time (a label such as ufsid/..., then one or two PART levels: a BSD
+ * label inside an MBR slice, or a GPT partition), because the same card
+ * attaches as sdda0 or mmcsd0. Each level with room after it is grown with
+ * gpart resize, outermost first and to a 4 MiB boundary like the image's
+ * own layout, then growfs grows UFS into it. All of it is online: / is
+ * mounted, hence kern.geom.debugflags 16 for the time it takes, restored on
+ * every path. Anything unexpected is logged and leaves GROWFS_PENDING in
+ * place; nothing falls back to another device.
+ */
+/* At the top of / like FreeBSD's /firstboot: no /var symlink or mount
+ * has to be in place this early. */
+#define	GROWFS_PENDING	"/growfs-pending"
+#define	GROWFS_ALIGN	"4m"
+#define	GROWFS_MIN	(4 * 1024 * 1024)
+#define	GROWFS_DEPTH	2
+
+/*
+ * This pass runs before syslogd is started, and syslog(3) drops messages
+ * while it is not running; the console is muted during boot, so writing
+ * there loses them too. They are kept here and handed to syslog by
+ * growfs_log_flush() once the LaunchDaemons are loaded.
+ */
+#define	GROWFS_LOG_MAX	8
+static struct {
+	int	level;
+	char	msg[256];
+} growfs_msgs[GROWFS_LOG_MAX];
+static int growfs_nmsgs;
+
+static void
+growfs_log(int level, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (growfs_nmsgs == GROWFS_LOG_MAX) {
+		return;
+	}
+	growfs_msgs[growfs_nmsgs].level = level;
+	va_start(ap, fmt);
+	(void)vsnprintf(growfs_msgs[growfs_nmsgs].msg,
+	    sizeof(growfs_msgs[0].msg), fmt, ap);
+	va_end(ap);
+	growfs_nmsgs++;
+}
+
+static void
+growfs_log_flush(void)
+{
+	int i;
+
+	for (i = 0; i < growfs_nmsgs; i++) {
+		launchctl_log(growfs_msgs[i].level, "growfs: %s",
+		    growfs_msgs[i].msg);
+	}
+	growfs_nmsgs = 0;
+}
+
+static struct gprovider *
+growfs_find_provider(struct gmesh *mesh, const char *name)
+{
+	struct gclass *cp;
+	struct ggeom *gp;
+	struct gprovider *pp;
+
+	LIST_FOREACH(cp, &mesh->lg_class, lg_class) {
+		LIST_FOREACH(gp, &cp->lg_geom, lg_geom) {
+			LIST_FOREACH(pp, &gp->lg_provider, lg_provider) {
+				if (strcmp(pp->lg_name, name) == 0) {
+					return (pp);
+				}
+			}
+		}
+	}
+	return (NULL);
+}
+
+static const char *
+growfs_config(struct gconf *conf, const char *name)
+{
+	struct gconfig *gc;
+
+	LIST_FOREACH(gc, conf, lg_config) {
+		if (strcmp(gc->lg_name, name) == 0) {
+			return (gc->lg_val);
+		}
+	}
+	return (NULL);
+}
+
+static bool
+growfs_number(const char *s, unsigned long long *out)
+{
+	char *end;
+
+	if (s == NULL || *s == '\0') {
+		return (false);
+	}
+	errno = 0;
+	*out = strtoull(s, &end, 10);
+	return (errno == 0 && *end == '\0');
+}
+
+/*
+ * The PART levels under the provider / is mounted from, outermost first:
+ * part[i] is a partition provider's name and geom[i] the partitioned
+ * provider holding it. Returns the number of levels, 0 on an error (logged).
+ */
+static int
+growfs_chain(struct gmesh *mesh, const char *rootdev,
+    char part[GROWFS_DEPTH][SPECNAMELEN + 1],
+    char geom[GROWFS_DEPTH][SPECNAMELEN + 1])
+{
+	char inner[GROWFS_DEPTH][SPECNAMELEN + 1];
+	char outer[GROWFS_DEPTH][SPECNAMELEN + 1];
+	struct gprovider *pp;
+	struct gconsumer *cp;
+	int depth, i;
+
+	pp = growfs_find_provider(mesh, rootdev);
+	if (pp == NULL) {
+		growfs_log(LOG_ERR, "no GEOM provider %s", rootdev);
+		return (0);
+	}
+	if (strcmp(pp->lg_geom->lg_class->lg_name, "LABEL") == 0) {
+		cp = LIST_FIRST(&pp->lg_geom->lg_consumer);
+		if (cp == NULL || cp->lg_provider == NULL ||
+		    LIST_NEXT(cp, lg_consumer) != NULL) {
+			growfs_log(LOG_ERR, "label %s is not on exactly "
+			    "one provider", rootdev);
+			return (0);
+		}
+		pp = cp->lg_provider;
+	}
+	for (depth = 0; strcmp(pp->lg_geom->lg_class->lg_name, "PART") == 0;
+	    depth++) {
+		if (depth == GROWFS_DEPTH) {
+			growfs_log(LOG_ERR, "%s is nested more than %d "
+			    "partition levels deep", rootdev, GROWFS_DEPTH);
+			return (0);
+		}
+		cp = LIST_FIRST(&pp->lg_geom->lg_consumer);
+		if (cp == NULL || cp->lg_provider == NULL) {
+			growfs_log(LOG_ERR, "partition table %s has no "
+			    "provider under it", pp->lg_geom->lg_name);
+			return (0);
+		}
+		strlcpy(inner[depth], pp->lg_name, sizeof(inner[depth]));
+		strlcpy(outer[depth], cp->lg_provider->lg_name,
+		    sizeof(outer[depth]));
+		pp = cp->lg_provider;
+	}
+	if (depth == 0) {
+		growfs_log(LOG_ERR, "/ (%s) is not on a partition",
+		    rootdev);
+		return (0);
+	}
+	for (i = 0; i < depth; i++) {
+		strlcpy(part[i], inner[depth - 1 - i], sizeof(part[i]));
+		strlcpy(geom[i], outer[depth - 1 - i], sizeof(geom[i]));
+	}
+	return (depth);
+}
+
+/* Grows partition part of geom when it has room after it. -1 on an error. */
+static int
+growfs_resize(const char *geom, const char *part, bool *flagged)
+{
+	struct gmesh mesh;
+	struct gprovider *pp;
+	unsigned long long last, end, index;
+	char idx[24];
+	int status, ret = -1;
+
+	if (geom_gettree(&mesh) != 0) {
+		growfs_log(LOG_ERR, "cannot read the GEOM tree");
+		return (-1);
+	}
+	pp = growfs_find_provider(&mesh, part);
+	if (pp == NULL || strcmp(pp->lg_geom->lg_name, geom) != 0 ||
+	    !growfs_number(growfs_config(&pp->lg_geom->lg_config, "last"), &last) ||
+	    !growfs_number(growfs_config(&pp->lg_config, "end"), &end) ||
+	    !growfs_number(growfs_config(&pp->lg_config, "index"), &index) ||
+	    end > last) {
+		growfs_log(LOG_ERR, "%s has no index, end or last in "
+		    "partition table %s", part, geom);
+		goto out;
+	}
+	if ((last - end) * pp->lg_sectorsize < GROWFS_MIN) {
+		ret = 0;
+		goto out;
+	}
+	if (!*flagged) {
+		int on = 16;
+
+		/* The table belongs to the disk / is mounted from; GEOM
+		 * refuses to change an open provider's table otherwise. */
+		if (sysctlbyname("kern.geom.debugflags", NULL, NULL, &on,
+		    sizeof(on)) != 0) {
+			growfs_log(LOG_ERR, "cannot set "
+			    "kern.geom.debugflags: %s", strerror(errno));
+			goto out;
+		}
+		*flagged = true;
+	}
+	snprintf(idx, sizeof(idx), "%llu", index);
+	growfs_log(LOG_NOTICE, "growing %s (index %s of %s) by %llu MiB",
+	    part, idx, geom, (last - end) * pp->lg_sectorsize / (1024 * 1024));
+	{
+		const char *resize_tool[] = { "/sbin/gpart", "resize", "-a",
+		    GROWFS_ALIGN, "-i", idx, geom, NULL };
+
+		if (fwexec(resize_tool, &status) == -1 || !WIFEXITED(status) ||
+		    WEXITSTATUS(status) != 0) {
+			growfs_log(LOG_ERR, "gpart resize -i %s %s failed",
+			    idx, geom);
+			goto out;
+		}
+	}
+	ret = 1;
+out:
+	geom_deletetree(&mesh);
+	return (ret);
+}
+
+static void
+growfs_boot_pass(void)
+{
+	char part[GROWFS_DEPTH][SPECNAMELEN + 1];
+	char geom[GROWFS_DEPTH][SPECNAMELEN + 1];
+	const char *growfs_tool[] = { "/sbin/growfs", "-y", "/", NULL };
+	struct statfs sfs;
+	struct gmesh mesh;
+	const char *rootdev;
+	size_t len = sizeof(int);
+	bool flagged = false;
+	int depth, i, oldflags, status;
+
+	if (!path_check(GROWFS_PENDING)) {
+		return;
+	}
+	if (statfs("/", &sfs) != 0 || strcmp(sfs.f_fstypename, "ufs") != 0 ||
+	    strncmp(sfs.f_mntfromname, _PATH_DEV, strlen(_PATH_DEV)) != 0) {
+		growfs_log(LOG_ERR, "/ is not UFS on a device; %s left "
+		    "in place", GROWFS_PENDING);
+		return;
+	}
+	rootdev = sfs.f_mntfromname + strlen(_PATH_DEV);
+	if (sysctlbyname("kern.geom.debugflags", &oldflags, &len, NULL, 0) != 0) {
+		growfs_log(LOG_ERR, "cannot read kern.geom.debugflags: %s",
+		    strerror(errno));
+		return;
+	}
+	if (geom_gettree(&mesh) != 0) {
+		growfs_log(LOG_ERR, "cannot read the GEOM tree");
+		return;
+	}
+	depth = growfs_chain(&mesh, rootdev, part, geom);
+	geom_deletetree(&mesh);
+	if (depth == 0) {
+		return;
+	}
+	for (i = 0; i < depth; i++) {
+		if (growfs_resize(geom[i], part[i], &flagged) < 0) {
+			goto restore;
+		}
+	}
+	/* Also when no partition had room: a boot that stopped between the
+	 * resize and here left UFS smaller than its partition. growfs exits 0
+	 * when the sizes are equal already. */
+	if (fwexec(growfs_tool, &status) == -1 || !WIFEXITED(status) ||
+	    WEXITSTATUS(status) != 0) {
+		growfs_log(LOG_ERR, "growfs -y / failed");
+		goto restore;
+	}
+	if (unlink(GROWFS_PENDING) != 0) {
+		growfs_log(LOG_ERR, "cannot remove %s: %s",
+		    GROWFS_PENDING, strerror(errno));
+		goto restore;
+	}
+	growfs_log(LOG_NOTICE, "/ fills its partition");
+restore:
+	if (flagged && sysctlbyname("kern.geom.debugflags", NULL, NULL,
+	    &oldflags, sizeof(oldflags)) != 0) {
+		growfs_log(LOG_ERR, "cannot restore "
+		    "kern.geom.debugflags=%d: %s", oldflags, strerror(errno));
 	}
 }
 
