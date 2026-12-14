@@ -4530,6 +4530,7 @@ linux_data_mounts(void)
  */
 #define	FREEBSD_ROOT		"/compat/freebsd"
 #define	FREEBSD_ROOT_RECORD	FREEBSD_ROOT "/.nextbsd-freebsd-root"
+#define	NSS_DS_MODULE		"/usr/lib/nss_directory_services.so.1"
 
 static void
 freebsd_root_mounts(void)
@@ -4554,6 +4555,16 @@ freebsd_root_mounts(void)
 	}
 
 	compat_data_mounts(root);
+
+	/* NextBSD's users and groups (nextbsd/nextbsd#927): the root's
+	 * nsswitch.conf names directory_services, and FreeBSD's libc loads
+	 * the host's module, read-only and always the current one. It needs
+	 * only libc and reads the plists under /Local and /Network above.
+	 * The bootstrap leaves an empty file to mount on. */
+	(void)snprintf(path, sizeof(path), "%s" NSS_DS_MODULE, root);
+	if (path_check(NSS_DS_MODULE) && path_check(path)) {
+		linux_mount("nullfs", NSS_DS_MODULE, path, "ro");
+	}
 }
 #endif
 

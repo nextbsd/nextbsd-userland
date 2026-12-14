@@ -1,0 +1,146 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# nextbsd-freebsd(1): run FreeBSD programs from the FreeBSD root at
+# /compat/freebsd as yourself (nextbsd/nextbsd#924, #928).
+#
+#   nextbsd-freebsd                  a shell in the root
+#   nextbsd-freebsd run CMD [ARG...] one program
+#   sudo nextbsd-freebsd pkg ARGS    FreeBSD's pkg for the root (#929)
+#
+# Like nextbsd-linux: not setuid, a wrapper around chroot(8). Normal users
+# enter with -n (no new privileges; security.bsd.unprivileged_chroot=1,
+# nextbsd-kernel 0059), so setuid programs inside the root (ping, su) don't
+# work for them. Members of the groups in
+# security.bsd.unprivileged_chroot_escalate (nextbsd-kernel 0060, wheel by
+# default) and root enter without -n.
+#
+# It starts in the current folder when the root has it (homes, /Local and
+# /Network are mounted into the root at the same paths), else in the home
+# folder. The environment is cleaned to what FreeBSD programs need, with the
+# root's /usr/local/bin first in PATH.
+
+set -eu
+
+ROOT=/compat/freebsd
+RECORD=$ROOT/.nextbsd-freebsd-root
+
+usage() {
+	cat <<'EOF'
+usage: nextbsd-freebsd
+       nextbsd-freebsd run command [argument ...]
+       sudo nextbsd-freebsd pkg argument ...
+       nextbsd-freebsd -h
+
+Runs FreeBSD programs from the FreeBSD root at /compat/freebsd as you:
+with no arguments a shell, with run one program. pkg installs and removes
+FreeBSD packages in the root (administrators, with sudo).
+EOF
+}
+
+die() { printf 'nextbsd-freebsd: %s\n' "$*" >&2; exit 1; }
+
+mode=shell
+case ${1:-} in
+'')		;;
+-h|--help)	usage; exit 0 ;;
+run|pkg)	mode=$1
+		shift
+		[ $# -gt 0 ] || { usage >&2; exit 64; } ;;
+*)		usage >&2
+		printf 'nextbsd-freebsd: unknown command: %s\n' "$1" >&2
+		exit 64 ;;
+esac
+
+[ -e "$RECORD" ] ||
+	die "there is no FreeBSD root at $ROOT; an administrator makes one with: sudo nextbsd-freebsd-bootstrap"
+
+# pkg (nextbsd/nextbsd#929): FreeBSD's pkg in a short-lived jail on the
+# root that reports FreeBSD (ostype, osrelease, osreldate; nextbsd-kernel
+# 0113), as Server.app's jails do. In a plain chroot the kernel says NextBSD,
+# so pkg would ask for NextBSD packages, and package scripts that check
+# uname would take the wrong turn. The jail sees only the root: its own
+# repositories (FreeBSD's, the ABI written out) and its own package
+# database, which the root's FreeBSD pkg owns; NextBSD's repository and
+# database are never involved. The first run bootstraps that pkg.
+if [ "$mode" = pkg ]; then
+	[ "$(/usr/bin/id -u)" = 0 ] ||
+		die "pkg changes the FreeBSD root for everyone; run it with sudo"
+	# shellcheck disable=SC1090
+	RELEASE=$(. "$RECORD" && printf '%s' "$RELEASE")
+	ver=${RELEASE%%-*}
+	case $ver in
+	[0-9]*.[0-9]*) ;;
+	*) die "$RECORD names no release" ;;
+	esac
+	osreldate=$(printf '%d%02d000' "${ver%%.*}" "${ver#*.}")
+	# The jail uses the root's devfs, which launchctl mounts at boot.
+	if ! /sbin/mount -p | /usr/bin/awk -v p="$ROOT/dev" '$2 == p { f = 1 } END { exit !f }'; then
+		/sbin/mount -t devfs devfs "$ROOT/dev" || die "cannot mount devfs on $ROOT/dev"
+	fi
+	# Name lookups inside the jail: the host's resolver configuration.
+	[ -r /etc/resolv.conf ] && /bin/cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
+	ostype=
+	/sbin/sysctl -q security.jail.param.ostype >/dev/null 2>&1 && ostype=ostype=FreeBSD
+	# shellcheck disable=SC2086
+	exec /usr/sbin/jail -c name="nextbsd-freebsd-pkg-$$" path="$ROOT" \
+	    host.hostname="$(/bin/hostname)" ip4=inherit ip6=inherit \
+	    $ostype osrelease="$RELEASE" osreldate="$osreldate" \
+	    command=/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+	    HOME=/root ${TERM:+"TERM=$TERM"} \
+	    /bin/sh -c 'if ! /usr/sbin/pkg -N >/dev/null 2>&1; then
+		echo "nextbsd-freebsd: bootstrapping FreeBSD'"'"'s pkg in the root" >&2
+		ASSUME_ALWAYS_YES=yes /usr/sbin/pkg bootstrap -r FreeBSD || exit 1
+	    fi
+	    exec /usr/local/sbin/pkg "$@"' nextbsd-freebsd "$@"
+fi
+
+# chroot -n unless this user may keep privileges (root, or a trusted group).
+set_flags() {
+	flags=-n
+	[ "$(/usr/bin/id -u)" = 0 ] && { flags=; return; }
+	esc=$(/sbin/sysctl -qn security.bsd.unprivileged_chroot_escalate 2>/dev/null) || return 0
+	[ -n "$esc" ] || esc=0
+	esc=$(printf '%s' "$esc" | tr ',\t' '  ')
+	for g in $(/usr/bin/id -G); do
+		case " $esc " in
+		*" $g "*) flags= ;;
+		esac
+	done
+}
+set_flags
+
+home=$(/usr/bin/getent passwd "$(/usr/bin/id -u)" 2>/dev/null | /usr/bin/cut -d: -f6) || home=
+[ -n "$home" ] || home=${HOME:-/}
+user=$(/usr/bin/id -un)
+# The current folder as the user sees it (/tmp, not /private/tmp: the root
+# has /tmp), else its real path, else home.
+here=$(pwd -L 2>/dev/null) || here=
+[ -n "$here" ] && [ -d "$ROOT$here" ] || here=$(pwd -P 2>/dev/null) || here=
+[ -n "$here" ] && [ -d "$ROOT$here" ] || here=$home
+
+# The user's shell when the root has it (FreeBSD's base has no zsh), else
+# FreeBSD's /bin/sh.
+shell=${SHELL:-/bin/sh}
+[ -x "$ROOT$shell" ] || shell=/bin/sh
+
+# The cleaned environment. DBUS_SESSION_BUS_ADDRESS=disabled: keeps GLib and
+# libdbus from trying to start a session bus, which NextBSD doesn't run.
+run_chroot() {
+	# shellcheck disable=SC2086
+	exec /usr/bin/env -i \
+	    "HOME=$home" "USER=$user" "LOGNAME=$user" "SHELL=$shell" \
+	    PATH=/usr/local/bin:/usr/local/sbin:/bin:/usr/bin:/sbin:/usr/sbin \
+	    DBUS_SESSION_BUS_ADDRESS=disabled: \
+	    ${TERM:+"TERM=$TERM"} ${LANG:+"LANG=$LANG"} \
+	    ${DISPLAY:+"DISPLAY=$DISPLAY"} ${XAUTHORITY:+"XAUTHORITY=$XAUTHORITY"} \
+	    /usr/sbin/chroot $flags "$ROOT" /bin/sh -c \
+	    'cd "$1" 2>/dev/null || cd "$HOME" 2>/dev/null || cd /; shift; exec "$@"' \
+	    nextbsd-freebsd "$here" "$@"
+}
+
+if [ "$mode" = shell ]; then
+	run_chroot "$shell" -l
+else
+	run_chroot "$@"
+fi
