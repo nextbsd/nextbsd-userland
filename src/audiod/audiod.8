@@ -60,6 +60,12 @@ reads the list again every two seconds.
 When the chosen output or input is not there (a USB interface unplugged),
 it uses the built-in device, the one the kernel chose as its default at
 boot, and goes back to the chosen one when it returns.
+An output whose
+.Va dev.pcm.N.connected
+is 0 (an HDMI port with no display behind it) counts as not there while
+another output is connected, as chosen, built-in and fallback device
+alike; the log says when a port empties or fills.
+Devices without that sysctl count as connected.
 With no output at all it plays to
 .Pa /dev/null
 (a webcam's microphone still records); with no device at all it runs no
