@@ -1449,6 +1449,16 @@ needed_check "$DESTDIR/usr/sbin/serveradmin" "libdns_sd"
 needed_check "$DESTDIR/usr/sbin/serveradmin" "liblaunch"
 echo "==> serveradmin built"
 
+# ---- serverd ----------------------------------------------------------------
+# org.nextbsd.serverd: runs serveradmin jail linkup / crashdumps refresh when
+# configd reports a wired link or address change (replaces the
+# org.nextbsd.jails and crashdumps-refresh one-shots).
+comp "serverd"
+mkdir -p "$DESTDIR/usr/libexec" "$DESTDIR/usr/share/man/man8"
+run_buildenv "make -C $SRC/serverd DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
+test -x "$DESTDIR/usr/libexec/serverd" || { echo "FAIL: /usr/libexec/serverd not installed"; exit 1; }
+echo "==> serverd built"
+
 # ---- sshd-mdns-register (nextbsd/nextbsd-userland#693) ----------------------
 # Remote Login's Bonjour advertisements, _ssh._tcp and Server.app's
 # _nextbsd-admin._tcp, alive exactly as long as sshd: started by

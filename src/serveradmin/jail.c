@@ -20,7 +20,7 @@
  * so this computer and its jails find each other over mDNS too.
  *
  *   jailbase status | check | setup | upgrade | revert | remove
- *   jail list | create NAME | start NAME|--all | stop NAME | restart NAME
+ *   jail list | create NAME | start NAME|--all | stop NAME|--all | linkup | restart NAME
  *   jail delete NAME | security NAME raw_sockets|sysvipc|procfs on|off
  *   jail name-check NAME | send NAME | receive NAME move|clone RELEASE [ARCH] | console-check NAME
  */
@@ -31,6 +31,8 @@
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 
 #include <ctype.h>
 #include <dirent.h>
@@ -40,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sysexits.h>
 #include <unistd.h>
 
 #include "serveradmin.h"
@@ -51,7 +54,9 @@
 #define	PKG_CACHE	JAILS_MNT "/.cache"
 #define	FOREIGN_MARK	".nextbsd-foreign-root"
 #define	BRIDGE		"bridge0"
-#define	JAILS_JOB	"/System/Library/LaunchDaemons/org.nextbsd.jails.plist"
+#define	SERVERD_JOB	"org.nextbsd.serverd"
+/* Holds kern.boottime once the jails were started this boot. */
+#define	STARTED_MARK	"/var/run/serveradmin.jails-started"
 #define	PROP		"org.nextbsd.jail:"
 
 /* The base's read-only directories, mounted into every jail. */
@@ -441,15 +446,14 @@ if_exists(const char *ifn)
 
 /* bridge0 with the wired interface, and an IPv6 link-local address so
  * this computer's mDNSResponder also answers its jails. */
-static void
-bridge_up(void)
+static bool
+bridge_try(void)
 {
 	char ifn[32];
 	bool conn;
 
 	if (!sa_wired(ifn, sizeof(ifn), &conn) || !conn)
-		sa_fail("no-ethernet", "Jails are not supported on this system: "
-		    "it has no connected Ethernet");
+		return (false);
 	if (!if_exists(BRIDGE)) {
 		const char *c[] = { IFCONFIG, BRIDGE, "create", NULL };
 		sa_must("ifconfig create", c);
@@ -467,6 +471,15 @@ bridge_up(void)
 		(void)sa_run(v6, &o);
 		sa_out_free(&o);
 	}
+	return (true);
+}
+
+static void
+bridge_up(void)
+{
+	if (!bridge_try())
+		sa_fail("no-ethernet", "Jails are not supported on this system: "
+		    "it has no connected Ethernet");
 }
 
 static void
@@ -1202,12 +1215,89 @@ jail_list(void)
 static bool
 jobs_enabled(void)
 {
-	const char *a[] = { LAUNCHCTL, "list", "org.nextbsd.jails", NULL };
+	const char *a[] = { LAUNCHCTL, "list", SERVERD_JOB, NULL };
 	struct sa_out o;
 	bool on = sa_run(a, &o);
 
 	sa_out_free(&o);
 	return (on);
+}
+
+static long
+boot_time(void)
+{
+	struct timeval tv;
+	size_t len = sizeof(tv);
+
+	if (sysctlbyname("kern.boottime", &tv, &len, NULL, 0) == -1)
+		return (-1);
+	return ((long)tv.tv_sec);
+}
+
+static bool
+started_this_boot(void)
+{
+	FILE *f = fopen(STARTED_MARK, "r");
+	long t = -2;
+
+	if (f == NULL)
+		return (false);
+	if (fscanf(f, "%ld", &t) != 1)
+		t = -2;
+	fclose(f);
+	return (t == boot_time());
+}
+
+static void
+mark_started(void)
+{
+	FILE *f = fopen(STARTED_MARK ".tmp", "w");
+
+	if (f == NULL)
+		return;
+	fprintf(f, "%ld\n", boot_time());
+	if (fclose(f) == 0)
+		(void)rename(STARTED_MARK ".tmp", STARTED_MARK);
+}
+
+/* Start or stop each jail in a process of its own, so one that fails
+ * doesn't keep the others from starting or stopping. Returns how many
+ * it did; failures are counted in *failed and their errors go to stdout. */
+static int
+each_jail(bool start, int *failed)
+{
+	char **n;
+	int c, done = 0;
+
+	*failed = 0;
+	n = jail_names(&c);
+	for (int i = 0; i < c; i++) {
+		pid_t pid;
+		int st;
+
+		if (start ? (!prop_on(n[i], "autostart") || jail_running(n[i], NULL))
+		    : !jail_running(n[i], NULL))
+			continue;
+		fflush(stdout);
+		if ((pid = fork()) == -1) {
+			(*failed)++;
+			continue;
+		}
+		if (pid == 0) {
+			if (start)
+				start_jail(n[i]);
+			else
+				stop_jail(n[i]);
+			_exit(0);
+		}
+		while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
+			;
+		if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
+			done++;
+		else
+			(*failed)++;
+	}
+	return (done);
 }
 
 void
@@ -1312,12 +1402,7 @@ cmd_jailbase(int argc, char **argv)
 		}
 		sa_step("network", 4, 4, "Network and start at boot");
 		bridge_up();
-		{
-			const char *a[] = { LAUNCHCTL, "load", "-w", JAILS_JOB, NULL };
-			struct sa_out o;
-			(void)sa_run(a, &o);
-			sa_out_free(&o);
-		}
+		/* org.nextbsd.serverd starts the jails set to start at boot. */
 		j_obj();
 		j_kstr("version", base_version());
 		j_end();
@@ -1398,12 +1483,11 @@ cmd_jailbase(int argc, char **argv)
 			sa_out_free(&o);
 		}
 		sa_job_begin();
-		sa_step("stop", 1, 3, "Stop starting jails at boot");
+		sa_step("stop", 1, 3, "Stop the jails");
 		{
-			const char *a[] = { LAUNCHCTL, "unload", "-w", JAILS_JOB, NULL };
-			struct sa_out o;
-			(void)sa_run(a, &o);
-			sa_out_free(&o);
+			int failed;
+
+			(void)each_jail(false, &failed);
 		}
 		sa_step("remove", 2, 3, "Remove the base system");
 		{
@@ -1547,6 +1631,56 @@ cmd_jail(int argc, char **argv)
 			}
 		j_obj();
 		j_kint("started", started);
+		j_end();
+		j_flush();
+		return;
+	}
+	/*
+	 * org.nextbsd.serverd runs this when a wired port's link comes up.
+	 * The first time each boot it starts the jails set to start; after
+	 * that it only puts the port back into bridge0, which the kernel
+	 * drops when the port detaches. Running jails are never touched.
+	 */
+	if (argc == 1 && strcmp(argv[0], "linkup") == 0) {
+		int started = 0, failed = 0;
+		bool first;
+
+		if (base_version() == NULL) {
+			ok();
+			return;
+		}
+		if (!bridge_try()) {
+			/* EX_TEMPFAIL: serverd tries again on the next link-up. */
+			j_obj();
+			j_kbool("waiting", true);
+			j_end();
+			j_flush();
+			exit(EX_TEMPFAIL);
+		}
+		if ((first = !started_this_boot())) {
+			started = each_jail(true, &failed);
+			mark_started();
+		}
+		j_obj();
+		j_kbool("boot", first);
+		j_kint("started", started);
+		j_kint("failed", failed);
+		j_end();
+		j_flush();
+		return;
+	}
+	if (argc == 2 && strcmp(argv[0], "stop") == 0 &&
+	    strcmp(argv[1], "--all") == 0) {
+		int stopped, failed;
+
+		if (base_version() == NULL) {
+			ok();
+			return;
+		}
+		stopped = each_jail(false, &failed);
+		j_obj();
+		j_kint("stopped", stopped);
+		j_kint("failed", failed);
 		j_end();
 		j_flush();
 		return;

@@ -9,12 +9,12 @@
  *   crashdumps status
  *   crashdumps collect on|off          (this computer collects)
  *   crashdumps send COLLECTOR | off    (this computer sends to COLLECTOR)
- *   crashdumps refresh                 (at boot: resolve COLLECTOR again)
+ *   crashdumps refresh                 (resolve COLLECTOR again; serverd runs it)
  *   crashdumps list                    (dumps received here)
  *   crashdumps delete COMPUTER N
  *
  * dumpon -s takes addresses, so COLLECTOR, a .local name, is resolved
- * here and again at every boot (org.nextbsd.crashdumps-refresh).
+ * here and again whenever the wired port's address changes (org.nextbsd.serverd).
  */
 
 #include <sys/types.h>
@@ -34,7 +34,6 @@
 #define	CONF		"/Local/Library/Preferences/org.nextbsd.serveradmin.crashdumps.conf"
 #define	CRASH_DIR	"/var/crash"
 #define	NETDUMPD_JOB	"/System/Library/LaunchDaemons/org.nextbsd.netdumpd.plist"
-#define	REFRESH_JOB	"/System/Library/LaunchDaemons/org.nextbsd.crashdumps-refresh.plist"
 
 static void
 conf_read(char *collector, size_t len)
@@ -286,7 +285,6 @@ cmd_crashdumps(int argc, char **argv)
 			(void)sa_run(a, &o);
 			sa_out_free(&o);
 			conf_write(NULL);
-			launchd("unload", REFRESH_JOB);
 			status();
 			return;
 		}
@@ -295,21 +293,15 @@ cmd_crashdumps(int argc, char **argv)
 		if (!send_to(argv[1], why, sizeof(why)))
 			sa_fail("unsupported", "%s", why);
 		conf_write(argv[1]);
-		launchd("load", REFRESH_JOB);
 		status();
 		return;
 	}
 	if (argc == 1 && strcmp(argv[0], "refresh") == 0) {
+		/* org.nextbsd.serverd runs this when the wired port's address
+		 * changes, so there's nothing to wait for here. */
 		conf_read(c, sizeof(c));
-		/* At boot the network and mDNSResponder may not be up yet. */
-		if (c[0] != '\0') {
-			int tries = 0;
-			while (!send_to(c, why, sizeof(why))) {
-				if (++tries >= 30)
-					sa_fail("failed", "%s", why);
-				sleep(2);
-			}
-		}
+		if (c[0] != '\0' && !send_to(c, why, sizeof(why)))
+			sa_fail("failed", "%s", why);
 		status();
 		return;
 	}
