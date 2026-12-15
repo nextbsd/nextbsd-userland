@@ -290,6 +290,15 @@ tail -f /var/log/audiod.log      # choices, fallbacks, mixer restarts
 - **Choice:** `/Local/Library/Preferences/org.nextbsd.audio.plist` (`Output`, `Input`: `/dev/sndstat` descriptions, plus `#2`, `#3` for duplicates), written by SettingsHelper, which then posts `org.nextbsd.audio.prefs`.
 - **Fallback:** a chosen device that's unplugged gives way to the built-in one (the kernel's default when audiod started) until it returns.
 
+## Fan (fand)
+
+**`fand`** (`/usr/sbin/fand`, launchd job `org.nextbsd.fand`, nextbsd/nextbsd-kernel#112) steps the Raspberry Pi 5 B's Active Cooler by SoC temperature, with the trip points and fan levels of the board's Linux device tree: off below 50 C, then 75, 125, 175 and 250 of 255 at 50, 60, 67.5 and 75 C, each left again 5 C lower. A stopped PWM signal stops the fan, so when `fand` cannot read the temperature, and when it exits, it leaves the fan at full duty. On a board without the fan header it exits at once. Full detail: `man fand`.
+
+```sh
+tail -f /var/log/fand.log        # level changes with the temperature
+sysctl dev.bcm2835_firmware.0.temperature
+```
+
 ## Manpages
 
 Every shipped binary and library that has a man page installs it into
@@ -330,6 +339,7 @@ above; `/System/Library` and `~/Library` paths are kept as-is.
 | camerad | `man camerad` (8) | camera daemon |
 | camerad | `man camerad-test` (1) | list cameras and take frames through camerad |
 | audiod | `man audiod` (8) | system mixer |
+| fand | `man fand` (8) | fan controller for the Raspberry Pi 5 |
 | swapd | `man swapd` (8) | swap file manager (NextBSD's dynamic_pager) |
 | libxml2 | `man xmllint` (1), `man xmlcatalog` (1) | XML parser / validator, catalog tool |
 | libxml2 | `man libxml` (3) | libxml2 library overview |

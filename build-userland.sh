@@ -1039,6 +1039,14 @@ needed_check "$DESTDIR/usr/sbin/audiod" "libCoreFoundation"
 needed_check "$DESTDIR/usr/sbin/audiod" "libnotify"
 echo "==> audiod built"
 
+# ---- fand (nextbsd/nextbsd-kernel#112) --------------------------------------
+# Steps the Raspberry Pi 5 Active Cooler by SoC temperature, as Linux does.
+# Plain C on the base system only; exits at once on a board without the fan.
+comp "fand"
+run_buildenv "make -C $SRC/fand DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
+test -x "$DESTDIR/usr/sbin/fand" || { echo "FAIL: /usr/sbin/fand not installed"; exit 1; }
+echo "==> fand built"
+
 # ---- PowerManagement (pmconfigd) --------------------------------------------
 # Apple's power management daemon, PowerManagement-1846.120.8.0.1 vendored in
 # src/PowerManagement (see its VENDORED.md). Same shape as wland above:
