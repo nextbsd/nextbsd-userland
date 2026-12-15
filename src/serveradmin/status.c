@@ -141,7 +141,7 @@ static bool
 skip_if(const char *name)
 {
 	static const char *const virt[] = {
-		"lo", "bridge", "epair", "e0a_", "e0b_", "wlan", "tap", "tun",
+		"lo", "bridge", "epair", "e0a_", "e0b_", "sj", "wlan", "tap", "tun",
 		"pflog", "pfsync", "enc", "gif", "gre", "vlan", "lagg", NULL
 	};
 	for (int i = 0; virt[i] != NULL; i++)
@@ -150,7 +150,26 @@ skip_if(const char *name)
 	return (false);
 }
 
-/* The first wired Ethernet interface, preferring one with a link. */
+/* Whether ifn is already a member of the jails' bridge0. */
+static bool
+in_bridge(const char *ifn)
+{
+	const char *a[] = { IFCONFIG, "bridge0", NULL };
+	struct sa_out o;
+	char want[IFNAMSIZ + 16];
+	bool in = false;
+
+	snprintf(want, sizeof(want), "member: %s ", ifn);
+	if (sa_run(a, &o))
+		in = strstr(o.out, want) != NULL;
+	sa_out_free(&o);
+	return (in);
+}
+
+/*
+ * The first wired Ethernet interface, preferring one with a link, and of
+ * those the one already in bridge0, so the jails' bridge keeps its port.
+ */
 bool
 sa_wired(char *ifname, size_t len, bool *connected)
 {
@@ -177,10 +196,15 @@ sa_wired(char *ifname, size_t len, bool *connected)
 		    (ifmr.ifm_status & IFM_AVALID) &&
 		    (ifmr.ifm_status & IFM_ACTIVE) &&
 		    IFM_TYPE(ifmr.ifm_active) == IFM_ETHER) {
-			strlcpy(ifname, i->ifa_name, len);
-			*connected = true;
-			found = true;
-			break;
+			bool member = in_bridge(i->ifa_name);
+
+			if (!found || member) {
+				strlcpy(ifname, i->ifa_name, len);
+				*connected = true;
+				found = true;
+			}
+			if (member)
+				break;
 		}
 	}
 	if (!found && first[0] != '\0') {

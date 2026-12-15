@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  org.nextbsd.serverd: Server.app's jails and crash dumps when the network
+  changes. It waits for configd: when a wired port's link comes up it runs
+  serveradmin jail linkup (the jails set to start, once each boot; then
+  only bridge0), and when that port's address changes it runs serveradmin
+  crashdumps refresh. Both do nothing on a computer that uses neither.
+  No polling: between changes it's blocked waiting for configd.
+
+  Replaces the org.nextbsd.jails and org.nextbsd.crashdumps-refresh
+  one-shots, which ran once at boot, often before Ethernet had a link.
+
+  ExitTimeOut: at shutdown it stops the jails before exiting.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.nextbsd.serverd</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/libexec/serverd</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ExitTimeOut</key>
+    <integer>90</integer>
+    <key>StandardOutPath</key>
+    <string>/var/log/serverd.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/serverd.log</string>
+</dict>
+</plist>

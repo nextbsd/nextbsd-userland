@@ -55,6 +55,7 @@ does with NextBSD's own tools:
 .Xr zpool 8 ,
 .Xr bectl 8 ,
 .Xr jail 8 ,
+.Xr serverd 8 ,
 .Xr pkg 8 ,
 the directory tools, and
 .Xr dumpon 8 .
@@ -105,14 +106,15 @@ Its packages come straight from the host pkg.FreeBSD.org redirects the
 base repository to, when that can be found, so pkg keeps one connection
 open.
 .Cm setup
-also creates the datasets, makes bridge0 on the wired interface and
-enables the org.nextbsd.jails launchd job.
+also creates the datasets and makes bridge0 on the wired interface.
+.Xr serverd 8
+starts the jails set to start at boot.
 .Cm upgrade
 snapshots the base, upgrades it and restarts each jail once;
 .Cm revert
 returns to the snapshot.
 .Cm remove ,
-once no jails are left, unloads the job, destroys
+once no jails are left, destroys
 .Pa <pool>/jails
 (base, packages and settings) and removes bridge0 if only the wired
 interface is in it; it answers how many bytes it freed.
@@ -122,7 +124,19 @@ Stops the long job that's running (its process is in
 that job answers
 .Dl {"error": "Cancelled", "code": "cancelled"}
 and undoes what it had half done.
-.It Cm jail list | create Ar name | start Ar name | Fl -all | stop Ar name | restart Ar name | delete Ar name
+.It Cm jail list | create Ar name | start Ar name | Fl -all | stop Ar name | Fl -all | restart Ar name | delete Ar name
+.It Cm jail linkup
+What
+.Xr serverd 8
+runs when a wired port's link comes up.
+The first time each boot it starts every jail set to start, each in a
+process of its own so one that fails doesn't stop the others;
+after that it only puts the port back into bridge0.
+It never stops or restarts a running jail.
+With no connected Ethernet it answers
+.Dl {"waiting": true}
+and exits with status 75
+.Pq Dv EX_TEMPFAIL .
 .It Cm jail security Ar name Cm raw_sockets | sysvipc | procfs Cm on | off
 .It Cm jail autostart Ar name Cm on | off
 .It Cm jail name-check Ar name
@@ -183,6 +197,12 @@ Kernel crash dumps over the network: one computer collects them with
 .Xr netdumpd 8 ,
 others send theirs with
 .Xr dumpon 8 Fl s .
+.Cm refresh
+points
+.Xr dumpon 8
+at the collecting computer again, with this computer's current address;
+.Xr serverd 8
+runs it whenever that address changes.
 .It Cm log sessions | recent Op Ar n | search Ar word
 Who is signed in, and recent system log lines.
 .El
@@ -195,9 +215,11 @@ the long job that's running, for
 .Cm job cancel
 .It Pa /Local/Library/Preferences/org.nextbsd.serveradmin.crashdumps.conf
 the collecting computer this one sends crash dumps to
-.It Pa /System/Library/LaunchDaemons/org.nextbsd.jails.plist
+.It Pa /var/run/serveradmin.jails-started
+the boot time at which
+.Cm jail linkup
+last started the jails
 .It Pa /System/Library/LaunchDaemons/org.nextbsd.netdumpd.plist
-.It Pa /System/Library/LaunchDaemons/org.nextbsd.crashdumps-refresh.plist
 .El
 .Sh SEE ALSO
 .Xr SettingsHelper 8 ,

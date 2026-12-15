@@ -1,0 +1,67 @@
+.\" Copyright (C) 2026 Joseph Maloney
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 15, 2026
+.Dt SERVERD 8
+.Os NextBSD
+.Sh NAME
+.Nm serverd
+.Nd start Server's jails and point crash dumps when the network changes
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+is the launchd job
+.Li org.nextbsd.serverd .
+It waits for
+.Xr configd 8
+to report a change and then runs
+.Xr serveradmin 8 ,
+which does the work:
+.Bl -tag -width indent
+.It A wired port's link comes up
+.Nm serveradmin jail linkup .
+The first time each boot this starts every jail set to start; after
+that it only puts the port back into bridge0.
+A running jail is never stopped or restarted.
+Once that has worked,
+.Nm
+runs it again only if an interface went away in the meantime,
+so a cable going in and out, or a link flapping, runs nothing.
+.It A wired port's address changes
+.Nm serveradmin crashdumps refresh ,
+which points
+.Xr dumpon 8
+at the collecting computer again with the new address, if this
+computer sends its crash dumps to one.
+.El
+.Pp
+It doesn't poll and has no timers.
+One
+.Nm serveradmin
+runs at a time; changes that arrive meanwhile are folded into one more
+run after it.
+.Pp
+On
+.Dv SIGTERM ,
+at shutdown, it lets a running
+.Nm serveradmin
+finish, runs
+.Nm serveradmin jail stop --all
+and exits.
+If
+.Xr configd 8
+restarts,
+.Nm
+exits and launchd starts it again.
+.Sh FILES
+.Bl -tag -width indent -compact
+.It Pa /System/Library/LaunchDaemons/org.nextbsd.serverd.plist
+.It Pa /var/log/serverd.log
+what it saw and what it ran
+.El
+.Sh SEE ALSO
+.Xr configd 8 ,
+.Xr dumpon 8 ,
+.Xr jail 8 ,
+.Xr launchd 8 ,
+.Xr serveradmin 8
