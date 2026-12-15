@@ -139,8 +139,17 @@ main(int argc, char **argv __unused)
 	if (!board_has_fan())
 		return (0);
 	fd = open(FAN_DEVICE, O_RDWR);
-	if (fd < 0)
+	if (fd < 0) {
+		/*
+		 * A kernel without the fan's PWM channel has nothing for fand
+		 * to do; failing here would have launchd restart it forever.
+		 */
+		if (errno == ENOENT) {
+			warnx("%s: no fan channel in this kernel", FAN_DEVICE);
+			return (0);
+		}
 		err(1, "%s", FAN_DEVICE);
+	}
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_signal;
@@ -162,8 +171,11 @@ main(int argc, char **argv __unused)
 			failures = 0;
 			level = next_level(level, temp);
 			if (level != shown) {
-				if (fan_set(fd, level_duty[level]) != 0)
-					err(1, "%s", FAN_DEVICE);
+				if (fan_set(fd, level_duty[level]) != 0) {
+					warn("%s", FAN_DEVICE);
+					fan_full(fd);
+					return (1);
+				}
 				printf("%d.%dC: fan level %d (%d/%d)\n",
 				    temp / 1000, (temp % 1000) / 100, level,
 				    level_duty[level], FAN_MAX_DUTY);
