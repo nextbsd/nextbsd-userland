@@ -25,6 +25,23 @@ sa_is_label(const char *s)
 	return (true);
 }
 
+/* A computer's name as its host name has it, for crash dumps: a DNS label,
+ * letters in either case ("Macmini7", "ROG-STRIX-G16CHR"). The collector's
+ * folder for a sender is named after it with the case kept, so it is never
+ * lowercased (nextbsd-userland#770). */
+bool
+sa_is_hostlabel(const char *s)
+{
+	size_t n = strlen(s);
+
+	if (n < 1 || n > 63 || s[0] == '-' || s[n - 1] == '-')
+		return (false);
+	for (size_t i = 0; i < n; i++)
+		if (!(isalnum((unsigned char)s[i]) || s[i] == '-'))
+			return (false);
+	return (true);
+}
+
 bool
 sa_is_user(const char *s)
 {

@@ -66,6 +66,7 @@ char	**sa_fields(char *line, const char *sep, int *n);
 
 /* ---- argument checks (check.c) -------------------------------------- */
 bool	sa_is_label(const char *);	/* 1-63 [a-z0-9-], not leading '-' */
+bool	sa_is_hostlabel(const char *);	/* 1-63 [A-Za-z0-9-]: a computer's name */
 bool	sa_is_user(const char *);	/* an account name */
 bool	sa_is_pool(const char *);	/* a pool name we accept */
 bool	sa_is_be(const char *);		/* a boot environment name */

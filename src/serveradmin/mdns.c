@@ -81,7 +81,8 @@ sa_mdns_resolve(const char *label, char *addr, size_t len)
 	char name[128];
 
 	addr[0] = '\0';
-	if (!sa_is_label(label))
+	/* A host name: either case ("Macmini7"), as mDNS matches it. */
+	if (!sa_is_hostlabel(label))
 		return (false);
 	snprintf(name, sizeof(name), "%s.local.", label);
 	if (DNSServiceGetAddrInfo(&ref, kDNSServiceFlagsTimeout, 0,

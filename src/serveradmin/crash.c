@@ -156,7 +156,7 @@ send_to(const char *collector, char *why, size_t len)
 static bool
 dump_name_ok(const char *s)
 {
-	return (sa_is_label(s));
+	return (sa_is_hostlabel(s));
 }
 
 /* One dump: info.<host>.<n> (and vmcore.<host>.<n>) in dir. */
@@ -290,7 +290,7 @@ cmd_crashdumps(int argc, char **argv)
 			status();
 			return;
 		}
-		if (!sa_is_label(argv[1]))
+		if (!sa_is_hostlabel(argv[1]))
 			sa_usage("not a computer name: %s", argv[1]);
 		if (!send_to(argv[1], why, sizeof(why)))
 			sa_fail("unsupported", "%s", why);
