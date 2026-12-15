@@ -106,15 +106,18 @@ Its packages come straight from the host pkg.FreeBSD.org redirects the
 base repository to, when that can be found, so pkg keeps one connection
 open.
 .Cm setup
-also creates the datasets and makes bridge0 on the wired interface.
-.Xr serverd 8
-starts the jails set to start at boot.
+also creates the datasets, makes bridge0 on the wired interface and
+turns on
+.Xr serverd 8 ,
+which starts the jails set to start at boot.
 .Cm upgrade
 snapshots the base, upgrades it and restarts each jail once;
 .Cm revert
 returns to the snapshot.
 .Cm remove ,
-once no jails are left, destroys
+once no jails are left, turns
+.Xr serverd 8
+off unless crash dumps are sent, destroys
 .Pa <pool>/jails
 (base, packages and settings) and removes bridge0 if only the wired
 interface is in it; it answers how many bytes it freed.
@@ -202,7 +205,13 @@ points
 .Xr dumpon 8
 at the collecting computer again, with this computer's current address;
 .Xr serverd 8
-runs it whenever that address changes.
+runs it whenever that address changes;
+.Cm send
+turns
+.Xr serverd 8
+on, and
+.Cm send off
+turns it off unless there are jails.
 .It Cm log sessions | recent Op Ar n | search Ar word
 Who is signed in, and recent system log lines.
 .El

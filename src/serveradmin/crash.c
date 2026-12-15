@@ -52,6 +52,15 @@ conf_read(char *collector, size_t len)
 	fclose(f);
 }
 
+bool
+sa_crashdumps_sending(void)
+{
+	char c[256];
+
+	conf_read(c, sizeof(c));
+	return (c[0] != '\0');
+}
+
 static void
 conf_write(const char *collector)
 {
@@ -285,6 +294,7 @@ cmd_crashdumps(int argc, char **argv)
 			(void)sa_run(a, &o);
 			sa_out_free(&o);
 			conf_write(NULL);
+			sa_serverd_sync();
 			status();
 			return;
 		}
@@ -293,6 +303,7 @@ cmd_crashdumps(int argc, char **argv)
 		if (!send_to(argv[1], why, sizeof(why)))
 			sa_fail("unsupported", "%s", why);
 		conf_write(argv[1]);
+		sa_serverd_sync();
 		status();
 		return;
 	}

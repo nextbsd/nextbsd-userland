@@ -104,6 +104,11 @@ bool	sa_cancelled(void);
 /* Shared facts (status.c). */
 const char *sa_main_pool(void);		/* the pool holding / */
 bool	sa_wired(char *ifname, size_t len, bool *connected);
+/* org.nextbsd.serverd runs only while it has something to do: jails set up
+ * or crash dumps sent somewhere. Turns it on or off to match (jail.c). */
+bool	sa_jails_set_up(void);		/* jail.c */
+bool	sa_crashdumps_sending(void);	/* crash.c */
+void	sa_serverd_sync(void);
 bool	sa_ipv4(const char *ifname, char *addr, size_t len);
 bool	sa_gateway(char *addr, size_t len);
 const char *sa_freebsd_release(void);	/* "15.1-RELEASE" from the kernel */

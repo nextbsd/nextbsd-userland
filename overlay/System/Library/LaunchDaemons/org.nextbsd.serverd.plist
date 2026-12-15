@@ -5,8 +5,12 @@
   changes. It waits for configd: when a wired port's link comes up it runs
   serveradmin jail linkup (the jails set to start, once each boot; then
   only bridge0), and when that port's address changes it runs serveradmin
-  crashdumps refresh. Both do nothing on a computer that uses neither.
-  No polling: between changes it's blocked waiting for configd.
+  crashdumps refresh. No polling: between changes it's blocked waiting for
+  configd.
+
+  Shipped disabled: serveradmin turns it on (launchctl load -w) with
+  jailbase setup or crashdumps send, and off when neither is left, so a
+  computer with no jails and no crash-dump sending never runs it.
 
   Replaces the org.nextbsd.jails and org.nextbsd.crashdumps-refresh
   one-shots, which ran once at boot, often before Ethernet had a link.
@@ -17,6 +21,8 @@
 <dict>
     <key>Label</key>
     <string>org.nextbsd.serverd</string>
+    <key>Disabled</key>
+    <true/>
     <key>ProgramArguments</key>
     <array>
         <string>/usr/libexec/serverd</string>
