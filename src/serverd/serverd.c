@@ -30,6 +30,9 @@
  * changes that come in while it runs are folded into one more run after
  * it. Its memory is a configd session and a few flags, whatever happens.
  *
+ * It runs only where there are jails or crash dumps are sent somewhere:
+ * serveradmin loads and unloads org.nextbsd.serverd to match.
+ *
  * At shutdown launchd sends SIGTERM: serverd lets a running serveradmin
  * finish, stops the jails with serveradmin jail stop --all and exits.
  *

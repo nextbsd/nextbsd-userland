@@ -53,6 +53,13 @@ If
 restarts,
 .Nm
 exits and launchd starts it again.
+.Pp
+It runs only where it has something to do:
+.Nm serveradmin jailbase setup
+and
+.Nm serveradmin crashdumps send
+turn it on, and it's turned off again once the jail base system is
+removed and crash dumps aren't sent anywhere.
 .Sh FILES
 .Bl -tag -width indent -compact
 .It Pa /System/Library/LaunchDaemons/org.nextbsd.serverd.plist

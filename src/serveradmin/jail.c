@@ -55,6 +55,7 @@
 #define	FOREIGN_MARK	".nextbsd-foreign-root"
 #define	BRIDGE		"bridge0"
 #define	SERVERD_JOB	"org.nextbsd.serverd"
+#define	SERVERD_PLIST	"/System/Library/LaunchDaemons/org.nextbsd.serverd.plist"
 /* Holds kern.boottime once the jails were started this boot. */
 #define	STARTED_MARK	"/var/run/serveradmin.jails-started"
 #define	PROP		"org.nextbsd.jail:"
@@ -1223,6 +1224,31 @@ jobs_enabled(void)
 	return (on);
 }
 
+bool
+sa_jails_set_up(void)
+{
+	return (base_version() != NULL);
+}
+
+/*
+ * Load serverd (and record it enabled, -w) when there are jails to start or
+ * crash dumps to send; unload it (disabled) when there's neither. Loading
+ * starts it at once; unloading stops it, which stops any jails first.
+ */
+void
+sa_serverd_sync(void)
+{
+	bool want = sa_jails_set_up() || sa_crashdumps_sending();
+	const char *a[] = { LAUNCHCTL, want ? "load" : "unload", "-w",
+	    SERVERD_PLIST, NULL };
+	struct sa_out o;
+
+	if (want == jobs_enabled())
+		return;
+	(void)sa_run(a, &o);
+	sa_out_free(&o);
+}
+
 static long
 boot_time(void)
 {
@@ -1403,6 +1429,7 @@ cmd_jailbase(int argc, char **argv)
 		sa_step("network", 4, 4, "Network and start at boot");
 		bridge_up();
 		/* org.nextbsd.serverd starts the jails set to start at boot. */
+		sa_serverd_sync();
 		j_obj();
 		j_kstr("version", base_version());
 		j_end();
@@ -1521,6 +1548,7 @@ cmd_jailbase(int argc, char **argv)
 				sa_out_free(&o);
 			}
 		}
+		sa_serverd_sync();
 		j_obj();
 		j_kbool("ok", true);
 		j_kint("freed", strtoll(used, NULL, 10));
