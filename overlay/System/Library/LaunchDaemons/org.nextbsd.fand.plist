@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  org.nextbsd.fand.plist
+
+  fand steps the Raspberry Pi 5 Active Cooler by SoC temperature, as Linux
+  does (nextbsd/nextbsd-kernel#112). On a board without the fan it exits
+  at once with status 0.
+
+  RunAtLoad starts it at boot. KeepAlive only on failure: a clean exit
+  (no fan on this board, or a stop) is not restarted.
+
+  Level changes go to /var/log/fand.log.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.nextbsd.fand</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/sbin/fand</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/var/log/fand.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/fand.log</string>
+</dict>
+</plist>

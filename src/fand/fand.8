@@ -1,0 +1,54 @@
+.\" fand(8) - NextBSD fan controller.
+.\"
+.\" NextBSD-original.
+.\"
+.Dd December 15, 2026
+.Dt FAND 8
+.Os NextBSD
+.Sh NAME
+.Nm fand
+.Nd fan controller for the Raspberry Pi 5
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+keeps the Active Cooler of a Raspberry Pi 5 B as cool as Linux does.
+It reads the SoC temperature from the firmware
+.Pq Va dev.bcm2835_firmware.0.temperature
+every two seconds and sets the duty cycle of the fan's PWM channel,
+.Pa /dev/pwm/pwmc0.3 ,
+in steps:
+.Bl -column "Temperature" "Fan level" -offset indent
+.It Sy Temperature Ta Sy Fan (of 255)
+.It below 50 C Ta off
+.It 50 C Ta 75
+.It 60 C Ta 125
+.It 67.5 C Ta 175
+.It 75 C Ta 250
+.El
+.Pp
+A level is left again 5 C below the temperature that reached it, so the
+fan does not flutter around a limit.
+The numbers are those of the board's Linux device tree.
+.Pp
+The fan input is driven by an inverted PWM signal and runs at full speed
+when there is none.
+Whenever
+.Nm
+cannot do its job it therefore stops the signal: when the temperature
+cannot be read, and when it exits.
+.Pp
+On a board without the fan header
+.Nm
+exits at once without error.
+It is started by
+.Xr launchd 8
+as
+.Ql org.nextbsd.fand
+and logs level changes to
+.Pa /var/log/fand.log .
+.Sh SEE ALSO
+.Xr pwm 8
+.Sh HISTORY
+.Nm
+first appeared in NextBSD.
