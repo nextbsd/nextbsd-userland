@@ -15,10 +15,11 @@
  * here, so the same numbers are compiled in.
  *
  * The fan is PWM channel 3 of the RP1's second PWM block, an inverted 24 kHz
- * signal (the board drives the fan input through a transistor). Without
- * a PWM signal the pin is low, which is full speed, so everything that goes
- * wrong here (no temperature reading, a termination signal) ends with the
- * PWM disabled and the fan at full speed, never stopped.
+ * signal (the board drives the fan input through a transistor). A PWM that
+ * is merely disabled does not mean full speed: once the pin belongs to the
+ * PWM block, a disabled channel stops the fan. So everything that goes wrong
+ * here (no temperature reading, a termination signal) ends with the channel
+ * left running at full duty, never stopped.
  */
 
 #include <sys/param.h>
@@ -103,16 +104,12 @@ fan_set(int fd, int duty)
 	return (ioctl(fd, PWMSETSTATE, &st));
 }
 
-/* No signal on the pin: the fan runs at full speed. */
+/* Full duty: what the fan gets when nothing is controlling it. */
 static void
-fan_release(int fd)
+fan_full(int fd)
 {
-	struct pwm_state st;
 
-	if (ioctl(fd, PWMGETSTATE, &st) != 0)
-		return;
-	st.enable = false;
-	(void)ioctl(fd, PWMSETSTATE, &st);
+	(void)fan_set(fd, FAN_MAX_DUTY);
 }
 
 /* step_wise: up past a trip, down once hysteresis below the trip under. */
@@ -158,7 +155,7 @@ main(int argc, char **argv __unused)
 		if (temp < 0) {
 			if (++failures == TEMP_FAILURES) {
 				warnx("temperature unreadable, fan at full speed");
-				fan_release(fd);
+				fan_full(fd);
 				shown = -1;
 			}
 		} else {
@@ -176,7 +173,7 @@ main(int argc, char **argv __unused)
 		}
 		sleep(POLL_SECONDS);
 	}
-	fan_release(fd);
+	fan_full(fd);
 	close(fd);
 	return (0);
 }

@@ -31,12 +31,12 @@ A level is left again 5 C below the temperature that reached it, so the
 fan does not flutter around a limit.
 The numbers are those of the board's Linux device tree.
 .Pp
-The fan input is driven by an inverted PWM signal and runs at full speed
-when there is none.
+The fan input is driven by an inverted PWM signal, and a stopped signal
+stops the fan.
 Whenever
 .Nm
-cannot do its job it therefore stops the signal: when the temperature
-cannot be read, and when it exits.
+cannot do its job it therefore leaves the fan running at full duty: when the
+temperature cannot be read, and when it exits.
 .Pp
 On a board without the fan header
 .Nm
