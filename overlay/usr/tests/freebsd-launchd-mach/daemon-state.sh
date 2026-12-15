@@ -29,6 +29,8 @@
 # edit this file. Each job is then judged by what its OWN plist declares, since
 # "should be running" is not one rule:
 #
+#   KeepAlive=<dict>                 conditional -- must be loaded; liveness
+#                                    depends on runtime state, not asserted
 #   KeepAlive=true / RunAtLoad=true  resident -- must have a live process
 #   MachServices, in RESIDENT_DEMAND demand-launched but resident once started
 #                                    -- must be LOADED and RUNNING
@@ -188,7 +190,14 @@ for plist in "$DAEMONS_DIR"/*.plist; do
     fi
     pid=$(awk -v want="$label" '$3 == want { print $1; exit }' "$LIST")
 
-    if [ "$keepalive" = "true" ] || [ "$runatload" = "true" ]; then
+    if [ "$keepalive" = "dict" ]; then
+        # Conditional KeepAlive: whether it should be up right now depends on
+        # runtime state we are not modelling. Report, do not judge. This comes
+        # before RunAtLoad: a job started at load and kept alive only on some
+        # condition (org.nextbsd.fand: SuccessfulExit=false, so a clean exit
+        # on a board without the fan is final) is allowed to have finished.
+        echo "    INFO $label: conditional KeepAlive (dict); loaded, pid=$pid — liveness not asserted"
+    elif [ "$keepalive" = "true" ] || [ "$runatload" = "true" ]; then
         # Resident. Must have a live process, and ps must agree with launchd.
         if [ "$pid" = "-" ] || [ -z "$pid" ]; then
             fails="$fails\n    $label: resident (KeepAlive/RunAtLoad) but launchd holds no PID — it is not running"
@@ -197,10 +206,6 @@ for plist in "$DAEMONS_DIR"/*.plist; do
         else
             echo "    OK   $label: resident, running as pid $pid"
         fi
-    elif [ "$keepalive" = "dict" ]; then
-        # Conditional KeepAlive: whether it should be up right now depends on
-        # runtime state we are not modelling. Report, do not judge.
-        echo "    INFO $label: conditional KeepAlive (dict); loaded, pid=$pid — liveness not asserted"
     elif [ -n "$machsvc" ] && [ "$resident_demand" -eq 1 ]; then
         # Demand-launched, but expected resident once started. Something has to
         # have triggered it -- for aslmanager that is syslogd at first store
