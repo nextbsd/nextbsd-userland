@@ -92,10 +92,20 @@ Share this computer's accounts, or use another's
 .It Cm pool create Ar name Cm single | mirror | raidz Ar disk ...
 .It Cm pool add Ar pool Cm single | mirror | raidz Ar disk ...
 .It Cm pool attach Ar pool Ar disk Ar newdisk
+.It Cm pool detach Ar pool Ar disk
 Pools.
 A disk must be one
 .Cm disk list
 reports as not in use.
+.Cm attach
+makes a one-disk pool a mirror.
+For the pool the computer starts from, the new disk gets the same
+partitions, a copy of the boot code and the EFI system partition, and a
+firmware boot entry named by its serial number, so either disk can start
+the computer; its ZFS partition joins the mirror.
+.Cm detach
+takes a disk out of a mirror and, for that pool, its boot entry out of
+the firmware's list; nothing on it is erased.
 .It Cm disk list
 Disks not in a pool, not mounted and not swap.
 .It Cm jailbase status | check | setup | upgrade | revert | remove
