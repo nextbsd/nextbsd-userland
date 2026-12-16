@@ -9,10 +9,18 @@
  *   pool create NAME single|mirror|raidz DISK...
  *   pool add POOL single|mirror|raidz DISK...
  *   pool attach POOL DISK NEWDISK        (one disk becomes a mirror)
+ *   pool detach POOL DISK                (a mirror gives up one disk)
  *   disk list                            (disks not in use)
  *
  * A disk given to create, add or attach must be one disk list reports
  * as not in use; the layout must suit the number of disks.
+ *
+ * The pool the computer starts from (its bootfs is set) is on a partition
+ * of a disk that also holds the boot code. A disk attached to it gets the
+ * same partitions, the boot code and the EFI system partition copied, its
+ * own ZFS partition attached, and a firmware boot entry, so either disk
+ * can start the computer (nextbsd/nextbsd#964). Other pools take whole
+ * disks.
  */
 
 #include <sys/types.h>
@@ -22,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "serveradmin.h"
 
@@ -56,8 +65,43 @@ static void
 disk_of(const char *dev, char *out, size_t len)
 {
 	const char *b = strrchr(dev, '/');
+	const char *name = strncmp(dev, "/dev/", 5) == 0 ? dev + 5 : dev;
 	size_t i;
 
+	/* A GEOM label (diskid/DISK-..., gpt/...): ZFS opens a disk by it
+	   when the disk's name changed, as when the other disk of a mirror
+	   is gone. Its disk is the provider glabel names. */
+	if (strchr(name, '/') != NULL) {
+		const char *g[] = { "/sbin/glabel", "status", "-s", NULL };
+		struct sa_out o;
+		char **l;
+		int n;
+		bool found = false;
+
+		if (sa_run(g, &o)) {
+			l = sa_lines(o.out, &n);
+			for (int k = 0; k < n && !found; k++) {
+				char label[128], status[16], prov[32];
+
+				if (sscanf(l[k], "%127s %15s %31s", label, status,
+				    prov) == 3 &&
+				    strncmp(name, label, strlen(label)) == 0) {
+					strlcpy(out, prov, len);
+					found = true;
+				}
+			}
+			free(l);
+		}
+		sa_out_free(&o);
+		if (found) {
+			for (i = 0; out[i] != '\0' && !isdigit((unsigned char)out[i]); i++)
+				;
+			while (isdigit((unsigned char)out[i]))
+				i++;
+			out[i] = '\0';
+			return;
+		}
+	}
 	strlcpy(out, b != NULL ? b + 1 : dev, len);
 	for (i = 0; out[i] != '\0' && !isdigit((unsigned char)out[i]); i++)
 		;
@@ -387,6 +431,204 @@ layout_args(const char *layout, int nd, char **disks, const char **v, int *k,
 	}
 }
 
+#define	GPART		"/sbin/gpart"
+#define	EFIBOOTMGR	"/usr/sbin/efibootmgr"
+
+/* Does the computer start from this pool? */
+static bool
+pool_boots(const char *pool)
+{
+	const char *a[] = { ZPOOL, "get", "-H", "-o", "value", "bootfs", pool,
+	    NULL };
+	struct sa_out o;
+	bool boots = false;
+
+	if (sa_run(a, &o))
+		boots = o.out[0] != '\0' && o.out[0] != '-' && o.out[0] != '\n';
+	sa_out_free(&o);
+	return (boots);
+}
+
+/* The firmware boot entry's name for disk: by its serial number, which
+   stays the disk's whatever name the system gives it next time. */
+static void
+boot_label(const char *disk, char *out, size_t len)
+{
+	const char *a[] = { "/usr/sbin/diskinfo", "-s", disk, NULL };
+	struct sa_out o;
+	char serial[64] = "";
+
+	if (sa_run(a, &o)) {
+		strlcpy(serial, o.out, sizeof(serial));
+		serial[strcspn(serial, "\n")] = '\0';
+	}
+	sa_out_free(&o);
+	snprintf(out, len, "NextBSD (disk %s)", serial[0] != '\0' ? serial :
+	    disk);
+}
+
+/* Take disk's boot entries out of the firmware's list (the disk left the
+   mirror, so it no longer starts the computer). */
+static void
+boot_entries_drop(const char *disk)
+{
+	const char *l[] = { EFIBOOTMGR, NULL };
+	char label[96];
+	struct sa_out o;
+	char **lines;
+	int n;
+
+	boot_label(disk, label, sizeof(label));
+	if (!sa_run(l, &o)) {
+		sa_out_free(&o);
+		return;
+	}
+	lines = sa_lines(o.out, &n);
+	for (int i = 0; i < n; i++) {
+		char num[8];
+		const char *b = strstr(lines[i], "Boot");
+
+		if (b == NULL || strstr(lines[i], label) == NULL ||
+		    sscanf(b, "Boot%4[0-9A-Fa-f]", num) != 1)
+			continue;
+		{
+			const char *d[] = { EFIBOOTMGR, "-B", "-b", num, NULL };
+			struct sa_out x;
+			(void)sa_run(d, &x);
+			sa_out_free(&x);
+		}
+	}
+	free(lines);
+	sa_out_free(&o);
+}
+
+/*
+ * A firmware boot entry for the EFI system partition dev (on disk), so
+ * the firmware offers it when the other disk is gone. The partition is
+ * mounted for efibootmgr, which names the loader by its path there. Not
+ * fatal: the firmware also finds the removable-media path on its own.
+ */
+static void
+boot_entry(const char *dev, const char *disk)
+{
+	char mnt[] = "/tmp/serveradmin-esp.XXXXXX", loader[160], label[96];
+	char devpath[48];
+	const char *names[] = { "EFI/BOOT/BOOTAA64.EFI", "EFI/BOOT/BOOTX64.EFI",
+	    NULL };
+	struct sa_out o;
+
+	if (mkdtemp(mnt) == NULL)
+		return;
+	snprintf(devpath, sizeof(devpath), "/dev/%s", dev);
+	{
+		const char *m[] = { "/sbin/mount", "-t", "msdosfs", devpath, mnt,
+		    NULL };
+		if (!sa_run(m, &o)) {
+			sa_out_free(&o);
+			(void)rmdir(mnt);
+			return;
+		}
+		sa_out_free(&o);
+	}
+	for (int i = 0; names[i] != NULL; i++) {
+		snprintf(loader, sizeof(loader), "%s/%s", mnt, names[i]);
+		if (access(loader, R_OK) == 0) {
+			boot_label(disk, label, sizeof(label));
+			const char *e[] = { EFIBOOTMGR, "-a", "-c", "-l", loader,
+			    "-L", label, NULL };
+			(void)sa_run(e, &o);
+			sa_out_free(&o);
+			break;
+		}
+	}
+	{
+		const char *u[] = { "/sbin/umount", mnt, NULL };
+		(void)sa_run(u, &o);
+		sa_out_free(&o);
+	}
+	(void)rmdir(mnt);
+}
+
+/*
+ * The boot pool's member old (a partition, e.g. nda0p3) on disk from gets
+ * a twin on disk to: the same GPT, the BIOS boot code, a copy of the EFI
+ * system partition and a boot entry. Returns the twin's ZFS partition in
+ * twin.
+ */
+static void
+boot_twin(const char *old, const char *from, const char *to, char *twin,
+    size_t len)
+{
+	/* The partition's index, "p3", whether ZFS names it nda0p3 or by
+	   a label (diskid/DISK-...p3). */
+	const char *zidx = strrchr(old, 'p');
+	char dev[48], src[48];
+	struct sa_out o;
+	char **l;
+	int n;
+
+	char table[64];
+
+	if (zidx == NULL || !isdigit((unsigned char)zidx[1]) ||
+	    strspn(zidx + 1, "0123456789") != strlen(zidx + 1))
+		sa_fail("failed", "%s isn't a partition of %s", old, from);
+	/* The geom with the partition table: nda0, or the label ZFS opened
+	   it by (diskid/DISK-...), which then holds the partitions instead
+	   of the disk's own name. */
+	snprintf(table, sizeof(table), "%.*s", (int)(zidx - old), old);
+	from = table;
+	{
+		/* gpart restore refuses a disk too small for the layout. */
+		const char *c[] = { "/bin/sh", "-c",
+		    "\"$0\" backup \"$1\" | \"$0\" restore -F \"$2\"",
+		    GPART, from, to, NULL };
+		if (!sa_run(c, &o))
+			sa_fail("failed", "%s can't take %s's partitions: %s", to,
+			    from, o.err[0] != '\0' ? o.err : "is it smaller?");
+		sa_out_free(&o);
+	}
+	{
+		const char *g[] = { GPART, "show", "-p", from, NULL };
+		if (!sa_run(g, &o))
+			sa_fail("failed", "gpart show %s: %s", from, o.err);
+	}
+	l = sa_lines(o.out, &n);
+	for (int i = 0; i < n; i++) {
+		char part[48], type[48], idx[8];
+		long long start, size;
+
+		if (sscanf(l[i], " %lld %lld %47s %47s", &start, &size, part,
+		    type) != 4 || strncmp(part, from, strlen(from)) != 0)
+			continue;
+		strlcpy(idx, part + strlen(from) + 1, sizeof(idx));
+		if (strcmp(type, "freebsd-boot") == 0 ||
+		    strcmp(type, "efi") == 0) {
+			/* The BIOS boot code and the EFI system partition, as
+			   they are, whatever the architecture put there. */
+			char ifp[64], ofp[64];
+
+			snprintf(ifp, sizeof(ifp), "if=/dev/%s", part);
+			snprintf(ofp, sizeof(ofp), "of=/dev/%sp%s", to, idx);
+			const char *d[] = { "/bin/dd", ifp, ofp, "bs=128k", NULL };
+			sa_must("copy the boot partition", d);
+		}
+		if (strcmp(type, "efi") == 0) {
+			snprintf(dev, sizeof(dev), "%sp%s", to, idx);
+			boot_entry(dev, to);
+		}
+	}
+	free(l);
+	sa_out_free(&o);
+	/* The protective MBR's boot code, for BIOS machines (amd64). */
+	if (access("/boot/pmbr", R_OK) == 0) {
+		const char *b[] = { GPART, "bootcode", "-b", "/boot/pmbr", to,
+		    NULL };
+		sa_must("gpart bootcode", b);
+	}
+	snprintf(src, sizeof(src), "%s%s", to, zidx);
+	strlcpy(twin, src, len);
+}
+
 void
 cmd_pool(int argc, char **argv)
 {
@@ -475,9 +717,61 @@ cmd_pool(int argc, char **argv)
 		if (dev[0] == '\0')
 			sa_fail("not-found", "%s isn't in pool %s", argv[2], argv[1]);
 		a[4] = dev;
-		sa_must("zpool attach", a);
+		{
+			char twin[48];
+			bool boots = strcmp(dev, argv[2]) != 0 &&
+			    pool_boots(argv[1]);
+
+			if (boots) {
+				boot_twin(dev, argv[2], argv[3], twin,
+				    sizeof(twin));
+				a[5] = twin;
+			}
+			sa_must("zpool attach", a);
+			j_obj(); j_kbool("ok", true);
+			j_kbool("bootable", boots); j_end(); j_flush();
+		}
+		return;
+	}
+	if (argc == 3 && strcmp(argv[0], "detach") == 0) {
+		const char *zs[] = { ZPOOL, "status", "-P", argv[1], NULL };
+		char dev[64] = "";
+		struct sa_out o;
+		char **l, d[32];
+		int n;
+
+		if (!sa_is_pool(argv[1]) || !pool_exists(argv[1]))
+			sa_fail("not-found", "no pool named %s", argv[1]);
+		if (sa_run(zs, &o)) {
+			l = sa_lines(o.out, &n);
+			for (int i = 0; i < n; i++) {
+				char *p = strstr(l[i], "/dev/");
+				if (p == NULL)
+					continue;
+				p[strcspn(p, " \t")] = '\0';
+				disk_of(p, d, sizeof(d));
+				if (strcmp(d, argv[2]) == 0) {
+					strlcpy(dev, p + 5, sizeof(dev));
+					break;
+				}
+			}
+			free(l);
+		}
+		sa_out_free(&o);
+		if (dev[0] == '\0')
+			sa_fail("not-found", "%s isn't in pool %s", argv[2], argv[1]);
+		{
+			/* zpool refuses unless another disk keeps a copy. */
+			const char *x[] = { ZPOOL, "detach", argv[1], dev, NULL };
+			if (!sa_run(x, &o))
+				sa_fail("failed", "%s can't leave %s: %s", argv[2],
+				    argv[1], o.err);
+			sa_out_free(&o);
+		}
+		if (pool_boots(argv[1]))
+			boot_entries_drop(argv[2]);
 		j_obj(); j_kbool("ok", true); j_end(); j_flush();
 		return;
 	}
-	sa_usage("usage: serveradmin pool list | scrub POOL | scrub-stop POOL | create NAME single|mirror|raidz DISK... | add POOL single|mirror|raidz DISK... | attach POOL DISK NEWDISK");
+	sa_usage("usage: serveradmin pool list | scrub POOL | scrub-stop POOL | create NAME single|mirror|raidz DISK... | add POOL single|mirror|raidz DISK... | attach POOL DISK NEWDISK | detach POOL DISK");
 }
