@@ -18,7 +18,8 @@
  *     path, so a link swapped in during the copy isn't followed;
  *   - only these parts of the domain are written: Applications (a bundle
  *     directly in it) and Library/{Libraries, Headers, Frameworks,
- *     Bundles, Tools, Documentation, ApplicationSupport, Services}, never
+ *     Bundles, Tools, Documentation, ApplicationSupport, Services, WebKit
+ *     (WebKit's GStreamer plugins, which Browser needs)}, never
  *     Preferences, LaunchDaemons or the like;
  *   - links are copied as links, and only ones that stay inside the
  *     domain (a framework's ../Frameworks/X.framework/Headers is fine);
@@ -62,6 +63,7 @@ static const char *const allowed[] = {
 	"Library/Documentation",
 	"Library/ApplicationSupport",
 	"Library/Services",
+	"Library/WebKit",
 	NULL
 };
 
