@@ -176,7 +176,7 @@ holds the NFSv4 root,
 On ZFS,
 .Pa /Local
 is exported by setting
-.Li sharenfs=on
+.Li sharenfs=-maproot=root
 on the dataset mounted there, and
 .Nm dsdemote
 puts the property back with
@@ -199,6 +199,29 @@ or
 is on a different filesystem from
 .Pa /Local ,
 because those would not be exported.
+.Pp
+.Pa /Local
+is exported with
+.Fl maproot Ns = Ns Li root :
+root on a joined client is root on the server's
+.Pa /Local ,
+the client's
+.Pa /Network .
+Software.app installs for the Network as root, into
+.Pa /Network/Applications
+and
+.Pa /Network/Library ,
+which root owns; with
+.Xr exports 5 Ns 's
+default, root is mapped to nobody and those installs are refused.
+.Pp
+.Nm dspromote
+on a machine that is already a server writes the exports again and asks
+.Xr mountd 8
+to read them, and changes nothing else.
+A server promoted before
+.Fl maproot Ns = Ns Li root
+was added gets it this way.
 .Pp
 Owners travel as numbers, not names, so no
 .Xr nfsuserd 8
