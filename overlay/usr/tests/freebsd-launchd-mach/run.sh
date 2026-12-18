@@ -1382,7 +1382,7 @@ else
     else
         # What dspromote writes on UFS (the live image): the NFSv4 root and
         # /Local, which clients mount on /Network.
-        printf '# Written by dspromote; dsdemote removes this file.\nV4: / -sec=sys\n/Local\n' > /etc/exports
+        printf '# Written by dspromote; dsdemote removes this file.\nV4: / -sec=sys\n/Local -maproot=root\n' > /etc/exports
         for svc_l in org.nextbsd.rpcbind org.nextbsd.mountd org.nextbsd.nfsd; do
             launchctl load -w "$svc_ld/$svc_l.plist"
         done

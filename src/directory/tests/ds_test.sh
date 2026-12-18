@@ -72,6 +72,7 @@ ${CC:-cc} -O1 -g $WARNS6 \
     -DDS_NETWORK_DOMAIN="\"$NET_DOMAIN\"" \
     -DDS_LAUNCHD_DIR="\"$R/System/Library/LaunchDaemons\"" \
     -DDS_EXPORTS="\"$EXPORTS\"" \
+    -DDS_MOUNTD_PID="\"$fix/mountd.pid\"" \
     -DDS_NTP_CONF="\"$NTP\"" \
     -DDS_FSTAB="\"$FSTAB\"" \
     -DDS_SERVICE_DIR="\"$SVCDIR\"" \
@@ -150,7 +151,7 @@ ckgrep   "and it is an empty dict"         "$DOMAIN" "<dict/>"
 ckfile   "exports written"                 "$EXPORTS"
 ckfile   "the Bonjour record written"      "$SVC"
 ckgrep   "exports has the NFSv4 root"      "$EXPORTS" "^V4: / -sec=sys\$"
-ckgrep   "exports shares /Local"           "$EXPORTS" "^$R/Local\$"
+ckgrep   "exports shares /Local, root as root" "$EXPORTS" "^$R/Local -maproot=root\$"
 cknogrep "and exports no /Network path"    "$EXPORTS" "/Network"
 ckgrep   "the record advertises the type"  "$SVC" "_nextbsd-ds._tcp"
 ckgrep   "and nfs's port as an integer"    "$SVC" "<integer>2049</integer>"
@@ -167,9 +168,27 @@ cknolc   "and does not load autofsd"   "org.nextbsd.autofsd"
 ck "exports is two lines" \
    "$(grep -c -v '^#' "$EXPORTS")" "2"
 
-# ---- promote refusals
-cksay "promote refuses an existing server" "already a directory server" "$fix/dspromote"
-"$fix/dspromote" >/dev/null 2>&1; ckrc "and exits nonzero" "$?" 1
+# ---- promote again on a server: the exports are brought up to date
+# (nextbsd/nextbsd#977: a server promoted before -maproot=root), nothing else.
+# mountd is told to read them again: here a stand-in that dies of SIGHUP.
+printf '# Written by dspromote(8). Removed by dsdemote(8).\nV4: / -sec=sys\n%s\n' \
+    "$R/Local" > "$EXPORTS"
+sleep 60 & stand_in=$!
+echo "$stand_in" > "$fix/mountd.pid"
+cp "$DOMAIN" "$fix/domain.before"
+loads=$(grep -c "load -w" "$DS_LAUNCHCTL_LOG")
+cksay "promote again updates the exports" "exports are up to date" "$fix/dspromote"
+"$fix/dspromote" >/dev/null 2>&1; ckrc "and succeeds" "$?" 0
+ckgrep   "the old export gets -maproot=root" "$EXPORTS" "^$R/Local -maproot=root\$"
+ck "still two lines" "$(grep -c -v '^#' "$EXPORTS")" "2"
+sleep 1
+ck "mountd was told to read them again" \
+   "$(kill -0 "$stand_in" 2>/dev/null && echo running || echo signalled)" "signalled"
+kill "$stand_in" 2>/dev/null; wait "$stand_in" 2>/dev/null
+rm -f "$fix/mountd.pid"
+ck "no job was loaded again" "$(grep -c "load -w" "$DS_LAUNCHCTL_LOG")" "$loads"
+ck "the domain marker is untouched" "$(cmp -s "$DOMAIN" "$fix/domain.before" && echo same)" "same"
+cksay "status still reports server"   "directory server" "$fix/dsstatus"
 cksay "join refuses on a server"           "run dsdemote first"         "$fix/dsjoin" other.local
 
 # ---- demote reverses it

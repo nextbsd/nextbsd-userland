@@ -102,6 +102,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <paths.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -149,6 +150,17 @@
 #endif
 #ifndef DS_EXPORTS
 #define DS_EXPORTS	"/etc/exports"
+#endif
+/*
+ * How /Local is exported. -maproot=root: root on a joined client is root on
+ * the server's /Local, its /Network -- Software.app installs for the Network
+ * as root (SettingsHelper), into /Network/Applications and /Network/Library,
+ * which belong to root (nextbsd/nextbsd#977). The default mapped it to
+ * nobody and every such install was refused.
+ */
+#define DS_EXPORT_OPTIONS "-maproot=root"
+#ifndef DS_MOUNTD_PID
+#define DS_MOUNTD_PID	"/var/run/mountd.pid"
 #endif
 #ifndef DS_NTP_CONF
 #define DS_NTP_CONF	"/etc/ntp.conf"
@@ -359,7 +371,7 @@ local_dataset(char *ds, size_t len)
 #endif
 }
 
-/* zfs set sharenfs=on, or zfs inherit sharenfs (off again). */
+/* zfs set sharenfs=<DS_EXPORT_OPTIONS>, or zfs inherit sharenfs (off). */
 static int
 zfs_share(const char *ds, bool on)
 {
@@ -372,8 +384,8 @@ zfs_share(const char *ds, bool on)
 	}
 	if (pid == 0) {
 		if (on)
-			(void)execl(DS_ZFS, "zfs", "set", "sharenfs=on", ds,
-			    (char *)NULL);
+			(void)execl(DS_ZFS, "zfs", "set",
+			    "sharenfs=" DS_EXPORT_OPTIONS, ds, (char *)NULL);
 		else
 			(void)execl(DS_ZFS, "zfs", "inherit", "sharenfs", ds,
 			    (char *)NULL);
@@ -394,11 +406,12 @@ zfs_share(const char *ds, bool on)
  * and /Network/Users.
  *
  * /etc/exports holds the NFSv4 root line, which nfsd needs before it serves
- * v4 at all. On ZFS the export itself is the Local dataset's sharenfs
- * property: every dataset under it inherits it, so each home -- a dataset
- * of its own -- is exported as createhomedir makes it, OpenZFS writes them
- * all to /etc/zfs/exports and signals mountd, and an NFSv4 client crosses
- * into them under its one /Network mount.
+ * v4 at all. /Local is exported with DS_EXPORT_OPTIONS. On ZFS the export
+ * itself is the Local dataset's sharenfs property: every dataset under it
+ * inherits it, so each home -- a dataset of its own -- is exported as
+ * createhomedir makes it, OpenZFS writes them all to /etc/zfs/exports and
+ * signals mountd, and an NFSv4 client crosses into them under its one
+ * /Network mount.
  *
  * On UFS /Local goes in /etc/exports. No -alldirs: clients mount /Local
  * itself, which a plain export allows, and mountd rejects -alldirs on a
@@ -441,7 +454,7 @@ write_exports(void)
 	(void)fprintf(f, "# Written by dspromote(8). Removed by dsdemote(8).\n");
 	(void)fprintf(f, "V4: / -sec=sys\n");
 	if (!zfs)
-		(void)fprintf(f, "%s\n", DS_LOCAL);
+		(void)fprintf(f, "%s %s\n", DS_LOCAL, DS_EXPORT_OPTIONS);
 	if (fclose(f) != 0) {
 		warn("%s", DS_EXPORTS);
 		return (-1);
@@ -450,6 +463,27 @@ write_exports(void)
 	if (zfs && zfs_share(ds, true) == -1)
 		return (-1);
 	return (0);
+}
+
+/*
+ * mountd reads /etc/exports again on SIGHUP (zfs set signals it itself).
+ * Not running is fine: the exports are read when it starts. Reported,
+ * never fatal.
+ */
+static void
+reload_mountd(void)
+{
+	char buf[32];
+	FILE *f;
+	long pid;
+
+	if ((f = fopen(DS_MOUNTD_PID, "r")) == NULL)
+		return;
+	if (fgets(buf, sizeof(buf), f) != NULL &&
+	    (pid = strtol(buf, NULL, 10)) > 1 &&
+	    kill((pid_t)pid, SIGHUP) == 0)
+		say("  mountd reads the exports again");
+	(void)fclose(f);
 }
 
 /* Undo write_exports(). Reported, never fatal. */
@@ -920,9 +954,18 @@ do_promote(void)
 	char server[MAXHOSTNAMELEN];
 	enum role r = current_role(server, sizeof(server));
 
+	/*
+	 * Already a server: the exports are written again, so a server
+	 * promoted before they changed (-maproot=root, nextbsd/nextbsd#977)
+	 * gets them as a new one would. Nothing else is touched.
+	 */
 	if (r == R_SERVER) {
-		warnx("this machine is already a directory server");
-		return (1);
+		if (write_exports() == -1)
+			return (1);
+		reload_mountd();
+		(void)printf("This machine is already a directory server; "
+		    "its exports are up to date.\n");
+		return (0);
 	}
 	if (r == R_CLIENT) {
 		warnx("this machine is bound to %s; run dsleave first",
