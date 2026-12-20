@@ -10,6 +10,7 @@
  *   update status            the job, the restart state, the versions
  *   update check|download|install|cancel|restart
  *   update start-version V | remove-version V | keep N
+ *   update channel [continuous|beta|release]
  */
 
 #include "settingshelper_types.h"
@@ -112,6 +113,63 @@ versions(void)
 	sa_out_free(&o);
 }
 
+/* Does update-channels list `name`? It leaves out one not published. */
+static bool
+channel_listed(const char *name)
+{
+	const char *argv[] = { "/usr/libexec/nextbsd/update-channels", NULL };
+	struct sa_out o;
+	char **l, **f;
+	int n, nf;
+	bool found = false;
+
+	if (!sa_run(argv, &o))
+		return (false);
+	l = sa_lines(o.out, &n);
+	for (int i = 0; i < n; i++) {
+		f = sa_fields(l[i], "\t", &nf);
+		if (nf >= 3 && strcmp(f[0], name) == 0)
+			found = true;
+		free(f);
+	}
+	free(l);
+	sa_out_free(&o);
+	return (found);
+}
+
+/* Each channel with a catalogue for this computer, or that it follows. */
+static void
+list_channels(void)
+{
+	const char *argv[] = { "/usr/libexec/nextbsd/update-channels", NULL };
+	struct sa_out o;
+	char **l, **f;
+	int n, nf;
+
+	if (!sa_run(argv, &o))
+		sa_fail("failed", "update-channels failed");
+	j_obj();
+	j_key("channels");
+	j_arr();
+	l = sa_lines(o.out, &n);
+	for (int i = 0; i < n; i++) {
+		f = sa_fields(l[i], "\t", &nf);
+		if (nf >= 3 && f[0][0] != '\0') {
+			j_obj();
+			j_kstr("name", f[0]);
+			j_kbool("current", strcmp(f[1], "current") == 0);
+			j_kbool("published", strcmp(f[2], "published") == 0);
+			j_end();
+		}
+		free(f);
+	}
+	free(l);
+	j_aend();
+	j_end();
+	j_flush();
+	sa_out_free(&o);
+}
+
 void
 cmd_update(int argc, char **argv)
 {
@@ -121,7 +179,7 @@ cmd_update(int argc, char **argv)
 	kern_return_t kr = KERN_FAILURE;
 
 	if (argc < 1)
-		sa_usage("usage: serveradmin update status|check|download|install|cancel|restart|start-version V|remove-version V|keep N");
+		sa_usage("usage: serveradmin update status|check|download|install|cancel|restart|start-version V|remove-version V|keep N|channel [NAME]");
 	memset(auth, 0, sizeof(auth));
 	port = helper();
 	if (strcmp(argv[0], "status") == 0 && argc == 1) {
@@ -166,6 +224,10 @@ cmd_update(int argc, char **argv)
 		j_flush();
 		return;
 	}
+	if (argc == 1 && strcmp(argv[0], "channel") == 0) {
+		list_channels();
+		return;
+	}
 	if (argc == 1 && strcmp(argv[0], "check") == 0)
 		kr = sh_update_check(port, auth, &status);
 	else if (argc == 1 && strcmp(argv[0], "download") == 0)
@@ -193,6 +255,16 @@ cmd_update(int argc, char **argv)
 		if (k < 2 || k > 10)
 			sa_usage("keep takes 2 to 10");
 		kr = sh_update_set_keep(port, auth, k, &status);
+	} else if (argc == 2 && strcmp(argv[0], "channel") == 0) {
+		SHUpdateVersion c;
+
+		memset(c, 0, sizeof(c));
+		if (strlcpy(c, argv[1], sizeof(c)) >= sizeof(c))
+			sa_usage("not a channel: %s", argv[1]);
+		if (!channel_listed(argv[1]))
+			sa_fail("invalid", "no such channel for this computer: %s",
+			    argv[1]);
+		kr = sh_update_set_channel(port, auth, c, &status);
 	} else
 		sa_usage("unknown update command: %s", argv[0]);
 	if (kr != KERN_SUCCESS)

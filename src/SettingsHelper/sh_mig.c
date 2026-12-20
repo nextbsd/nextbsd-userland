@@ -734,6 +734,25 @@ _sh_update_set_keep(mach_port_t server, SHAuthForm auth, int keep,
 }
 
 kern_return_t
+_sh_update_set_channel(mach_port_t server, SHAuthForm auth,
+    SHUpdateVersion channel_in, int *status, audit_token_t audit)
+{
+	struct sh_caller caller;
+	SHUpdateVersion channel;
+
+	(void)server;
+	(void)auth;
+	WIRE_STR(channel, channel_in);
+	if (!update_allowed(audit, RIGHT_UPDATE, "UpdateSetChannel", &caller,
+	    status))
+		return (KERN_SUCCESS);
+	*status = sh_update_set_channel(channel);
+	sh_log("pid %d: UpdateSetChannel \"%s\": %d", (int)caller.pid,
+	    channel, *status);
+	return (KERN_SUCCESS);
+}
+
+kern_return_t
 _sh_update_restart(mach_port_t server, SHAuthForm auth, int *status,
     audit_token_t audit)
 {
