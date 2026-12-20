@@ -188,6 +188,9 @@ static void apply_sysctls_from_file(const char *thefile);
 static void empty_dir(const char *thedir, struct stat *psb);
 static int touch_file(const char *path, mode_t m);
 static void do_sysversion_sysctl(void);
+#ifdef __FreeBSD__
+static void do_evdev_sysctl(void);
+#endif
 static void do_application_firewall_magic(int sfd, launch_data_t thejob);
 static void preheat_page_cache_hack(void);
 static void do_bootroot_magic(void);
@@ -2355,6 +2358,10 @@ system_specific_bootstrap(bool sflag)
 	loopback_setup_ipv4();
 	loopback_setup_ipv6();
 
+#ifdef __FreeBSD__
+	/* The system's own setting, before the admin's file, which wins. */
+	do_evdev_sysctl();
+#endif
 	apply_sysctls_from_file("/etc/sysctl.conf");
 
 #if TARGET_OS_EMBEDDED
@@ -5289,6 +5296,38 @@ copySystemBuildVersion(void)
 
     return build;
 }
+
+#ifdef __FreeBSD__
+/*
+ * Which kernel drivers deliver keyboard and mouse events to evdev(4), which X
+ * reads through libinput (nextbsd/nextbsd-xlibre#2, nextbsd/nextbsd#482).
+ * Bits: 1 sysmouse, 2 kbdmux, 4 mouse hardware (psm, ums), 8 keyboard hardware
+ * (atkbd, ukbd, hkbd). The kernel default is 12.
+ *
+ * 6 = kbdmux + mouse hardware:
+ *   - keyboards: one "System keyboard multiplexer" device that exists from
+ *     boot and carries every keyboard, including ones attached after X starts
+ *     (USB, Bluetooth). NextBSD has no input hotplug yet, so per-keyboard
+ *     devices plugged in later would never reach X;
+ *   - mice: one device per mouse, so libinput (and the Mouse settings) see the
+ *     real hardware. USB HID mice (hms) deliver whatever the mask says;
+ *   - sysmouse is off, so nothing reaches X twice.
+ * The console reads keyboards through kbd(4), not evdev, so it is unaffected.
+ *
+ * Set here, not in /etc/sysctl.conf, so that X has a keyboard and mouse
+ * whatever that file holds (nextbsd/nextbsd-overlays#43).
+ */
+void
+do_evdev_sysctl(void)
+{
+	int mask = 6;
+
+	/* ENOENT: a kernel without evdev. */
+	if (sysctlbyname("kern.evdev.rcpt_mask", NULL, NULL, &mask, sizeof(mask)) == -1 && errno != ENOENT) {
+		launchctl_log(LOG_ERR, "sysctl(\"kern.evdev.rcpt_mask\"): %s", strerror(errno));
+	}
+}
+#endif
 
 void
 do_sysversion_sysctl(void)
