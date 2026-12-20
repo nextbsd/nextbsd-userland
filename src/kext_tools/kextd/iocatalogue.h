@@ -62,6 +62,10 @@
  * IOMedia: Content Mask strings (GEOM metadata magic such as "GEOM::ELI", or a
  * GPT type GUID in upper case) on the string path, prefixed "media:". */
 #define	IOCAT_MEDIA_PREFIX		"media:"
+/* IOResources personalities: "resources:" + the bundle ID, one string per
+ * personality (see the kernel's <sys/iocatalogue.h>). IOResourceMatch is not
+ * interpreted. */
+#define	IOCAT_RESOURCES_PREFIX		"resources:"
 
 /* Longest FDT compatible string we will store, including NUL. */
 #define	IOCAT_COMPAT_MAX		128

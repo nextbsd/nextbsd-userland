@@ -267,6 +267,52 @@ push_platform_personality(int fd, CFDictionaryRef p, const char *bundle_id,
 	return (1);
 }
 
+/*
+ * IOResources (Darwin's always-present nub): a kext with no hardware, loaded
+ * as soon as its personality is in the catalogue. The match string embeds the
+ * bundle ID so each such kext is requested on its own; the kernel looks up
+ * exactly what we push here. IOResourceMatch is ignored: nothing publishes
+ * resources, so every IOResources personality is matched at once.
+ */
+static int
+push_resources_personality(int fd, CFDictionaryRef p, const char *bundle_id)
+{
+	struct iocat_add_compat add;
+	char *tbl;
+	int rc;
+
+	if (strlen(IOCAT_RESOURCES_PREFIX) + strlen(bundle_id) >=
+	    IOCAT_COMPAT_MAX) {
+		warnx("%s: bundle ID too long for an IOResources match",
+		    bundle_id);
+		return (-1);
+	}
+	tbl = calloc(1, IOCAT_COMPAT_MAX);
+	if (tbl == NULL) {
+		return (-1);
+	}
+	snprintf(tbl, IOCAT_COMPAT_MAX, "%s%s", IOCAT_RESOURCES_PREFIX,
+	    bundle_id);
+
+	memset(&add, 0, sizeof(add));
+	strlcpy(add.bundle_id, bundle_id, sizeof(add.bundle_id));
+	add.probe_score = dict_int(p, CFSTR("IOProbeScore"), 0);
+	add.ncompat = 1;
+	add.compat = (uint64_t)(uintptr_t)tbl;
+
+	rc = ioctl(fd, IOCATIOCADDCOMPAT, &add);
+	free(tbl);
+	if (rc != 0) {
+		warn("IOCATIOCADDCOMPAT %s", add.bundle_id);
+		return (-1);
+	}
+	if (verbose) {
+		printf("kextd: pushed %s (IOResources, score %d)\n",
+		    add.bundle_id, add.probe_score);
+	}
+	return (1);
+}
+
 /* Push one word table under `provider` (IOCATIOCADD). Takes ownership of words. */
 static int
 push_words(int fd, const char *bundle_id, uint32_t provider, int32_t score,
@@ -506,6 +552,8 @@ push_personality(int fd, CFDictionaryRef p)
 		/* VMBus class GUIDs: the string path, prefixed (#360). */
 		return (push_platform_personality(fd, p, add.bundle_id,
 		    IOCAT_VMBUS_PREFIX));
+	else if (strcmp(provider, "IOResources") == 0)
+		return (push_resources_personality(fd, p, add.bundle_id));
 	else if (strcmp(provider, "IOMedia") == 0)
 		/*
 		 * Disk content (nextbsd-kernel#364): the string path,
