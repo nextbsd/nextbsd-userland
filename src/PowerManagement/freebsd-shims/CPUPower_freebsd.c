@@ -43,7 +43,12 @@
  * machines this file acts on the explicit settings only: Low Power Mode and
  * reduced speed set the lowest level, and leaving them (or forcing high
  * speed) sets the highest. The source change alone leaves the frequency
- * where the firmware and the kernel put it.
+ * where the firmware and the kernel put it, with one exception: a board
+ * whose firmware starts the CPU at its lowest level and leaves the rest to
+ * the operating system (the Raspberry Pi 2, 3 and 4 boot at 600 MHz of
+ * 1500, and bcm2835_cpufreq(4) does not step) would otherwise run at that
+ * level for good. On AC power it is raised to the highest level once; the
+ * Pi firmware still throttles it when it gets hot.
  *
  * With neither control (the CI virtual machines, arm64 boards without a
  * cpufreq driver, desktops whose firmware hides HWP) nothing is offered,
@@ -87,6 +92,8 @@ static int          gFreqLowest;            /* MHz, dev.cpu.0.freq_levels */
 static int          gFreqHighest;
 static int          gAppliedEPP = -1;
 static bool         gFreqLowered;
+static bool         gFreqStartedLowest;     /* the firmware left the lowest level */
+static bool         gFreqRaised;
 
 /*
  * The first and last levels of dev.cpu.0.freq_levels ("2601/15000
@@ -156,7 +163,11 @@ cpuPowerProbe(void *context __unused)
         INFO_LOG("CPU power: hardware P-states, energy/performance preference %d\n", value);
     } else if (copyFreqLevels(&gFreqLowest, &gFreqHighest)) {
         gCPUControl = kCPUControlFreqLevels;
-        INFO_LOG("CPU power: frequency levels %d-%d MHz\n", gFreqLowest, gFreqHighest);
+        len = sizeof(value);
+        gFreqStartedLowest = (sysctlbyname("dev.cpu.0.freq", &value, &len, NULL, 0) == 0 &&
+                              value <= gFreqLowest);
+        INFO_LOG("CPU power: frequency levels %d-%d MHz%s\n", gFreqLowest, gFreqHighest,
+                 gFreqStartedLowest ? ", firmware left the lowest" : "");
     }
 }
 
@@ -271,6 +282,10 @@ cpuPowerActivateSettings(CFDictionaryRef settings)
         } else if (gFreqLowered || policy == kCPUPolicyPerformance) {
             setFrequency(gFreqHighest);
             gFreqLowered = false;
+        } else if (gFreqStartedLowest && !gFreqRaised &&
+                   getActivePSType() == kIOPSProvidedByAC) {
+            setFrequency(gFreqHighest);
+            gFreqRaised = true;
         }
         break;
 
