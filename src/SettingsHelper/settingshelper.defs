@@ -540,8 +540,24 @@ routine sh_update_set_keep(
 	ServerAuditToken audit	: audit_token_t
 );
 
-/* 32026-32029: reserved for more update operations. */
-skip;	/* 32026 */
+/*
+ * 32026 sh_update_set_channel — follow another package channel
+ * (nextbsd/nextbsd#799): `channel` is "continuous", "beta" or "release".
+ * Points /etc/pkg/NextBSD.conf at that channel's file. Nothing is checked
+ * or installed. Right: org.nextbsd.settings.update. SH_ERR_INVALID for any
+ * other name, SH_ERR_UNSUPPORTED if NextBSD.conf is a file someone edited
+ * and not the link, SH_ERR_BUSY while a job runs or an installed update
+ * waits for its restart.
+ */
+routine sh_update_set_channel(
+	server			: mach_port_t;
+	auth			: sh_auth_form;
+	channel			: sh_update_version;
+	out status		: int;
+	ServerAuditToken audit	: audit_token_t
+);
+
+/* 32027-32029: reserved for more update operations. */
 skip;	/* 32027 */
 skip;	/* 32028 */
 skip;	/* 32029 */

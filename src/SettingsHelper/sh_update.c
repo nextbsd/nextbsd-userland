@@ -57,6 +57,17 @@
  * bootenv-update abort, which removes the clone: the running system is as
  * it was. On UFS the install goes over the running system, as before.
  *
+ * Channels (nextbsd/nextbsd#799): /etc/pkg/NextBSD.conf is a link to one of
+ * the files in /etc/pkg/channels, and the only record of the channel this
+ * computer follows. sh_update_set_channel changes the link at once, so pkg
+ * upgrade in a terminal follows it too; pkg -r also reads the running
+ * system's. The clone an install goes into carries the new link. The version
+ * the person came from must keep its own channel for when they go back to
+ * it, so the first change notes it in CHANNEL_BEFORE, and once the install
+ * is committed the running system's link is put back. Every channel counts
+ * the same build numbers, so the other channel's build can be lower: then,
+ * and only then, the upgrade is forced (-f).
+ *
  * Built with -DSH_UPDATE_TEST=\"/dir\" (make UPDATE_TEST=/dir), pkg
  * works on a throwaway database, cache and repository under /dir
  * instead of the system's, and restart only logs: a way to try the
@@ -94,6 +105,9 @@
 #define	STATE_DIR	"/var/db/SettingsHelper"
 #endif
 #define	RESTART_FILE	STATE_DIR "/UpdateRestart"
+#define	CHANNEL_BEFORE	STATE_DIR "/ChannelBefore"
+#define	CHANNEL_LINK	"/private/etc/pkg/NextBSD.conf"
+#define	CHANNEL_DIR	"/private/etc/pkg/channels"
 #define	EVENT_DIR	"/var/run/SettingsHelper.XXXXXX"
 
 #define	OUT_MAX		(64 * 1024)	/* pkg upgrade -n's output */
@@ -119,6 +133,7 @@ static bool in_job;		/* this is the job's child */
 static const char *pkg_root;	/* pkg -r: the boot environment being
 				   installed into */
 static bool restart_approved;	/* this process installed an update */
+static bool go_lower;		/* the channel's build is a lower one */
 
 /* Event-pipe bookkeeping, in the child. */
 struct progress {
@@ -580,24 +595,6 @@ summary_packages(const char *out)
 	return (sum);
 }
 
-/* pkg upgrade -n: the download's bytes and the install's packages. */
-static bool
-dry_run(int64_t *size, int *packages)
-{
-	static const char *const args[] = { "upgrade", "-n", "-U", NULL };
-	char *out;
-	int rc;
-
-	rc = pkg_output(args, &out);
-	if (out == NULL)
-		return (false);
-	*size = summary_size(out);
-	*packages = summary_packages(out);
-	free(out);
-	return (rc == 0 || rc == 1);	/* 1: something to do, in some
-					   pkg versions */
-}
-
 /* ---- the version shown ------------------------------------------------ */
 
 /*
@@ -627,6 +624,166 @@ available_version(char *v, size_t size)
 			return;
 	}
 	v[0] = '\0';
+}
+
+/* ---- the channel ------------------------------------------------------- */
+
+static const char *const channels[] = { "continuous", "beta", "release",
+    NULL };
+
+/* The index of `name` in channels[], or -1. */
+static int
+channel_index(const char *name)
+{
+	int i;
+
+	for (i = 0; channels[i] != NULL; i++)
+		if (strcmp(name, channels[i]) == 0)
+			return (i);
+	return (-1);
+}
+
+/* The channel the running system's link names, as an index; -1 if
+ * NextBSD.conf isn't a link to a channel's file. */
+static int
+channel_current(void)
+{
+	char to[PATH_MAX], *base, *dot;
+	ssize_t n;
+
+	if ((n = readlink(CHANNEL_LINK, to, sizeof(to) - 1)) == -1)
+		return (-1);
+	to[n] = '\0';
+	if (strncmp(to, "channels/", 9) != 0)
+		return (-1);
+	base = to + 9;
+	if ((dot = strrchr(base, '.')) == NULL || strcmp(dot, ".conf") != 0)
+		return (-1);
+	*dot = '\0';
+	return (channel_index(base));
+}
+
+/* The channel noted before the first change since the last install. */
+static int
+channel_before(void)
+{
+	char *text;
+	size_t len;
+	int i;
+
+	if ((text = sh_read_file(CHANNEL_BEFORE, &len)) == NULL)
+		return (-1);
+	text[strcspn(text, "\n")] = '\0';
+	i = channel_index(text);
+	free(text);
+	return (i);
+}
+
+/* Point the running system's link at channels[i], never leaving it out. */
+static bool
+channel_link(int i)
+{
+	char to[64];
+
+	(void)snprintf(to, sizeof(to), "channels/%s.conf", channels[i]);
+	(void)unlink(CHANNEL_LINK ".new");
+	if (symlink(to, CHANNEL_LINK ".new") == -1 ||
+	    rename(CHANNEL_LINK ".new", CHANNEL_LINK) == -1) {
+		sh_log("update: channel link: %s", strerror(errno));
+		(void)unlink(CHANNEL_LINK ".new");
+		return (false);
+	}
+	return (true);
+}
+
+/*
+ * After a change of channel: is the repository's NextBSD a lower build than
+ * the one installed? Never without a change, so a repository that goes
+ * backwards doesn't take computers with it.
+ */
+static bool
+channel_is_lower(void)
+{
+	char have[128], there[128], cmp[8];
+	const char *installed[] = { "query", "%v", NULL, NULL };
+	const char *offered[] = { "rquery", "-U", "-r", "NextBSD", "%v", NULL,
+	    NULL };
+	const char *compare[] = { "version", "-t", there, have, NULL };
+	int i;
+
+	if (channel_before() == -1)
+		return (false);
+	for (i = 0; metas[i] != NULL; i++) {
+		installed[2] = offered[5] = metas[i];
+		if (pkg_line(installed, have, sizeof(have)) &&
+		    pkg_line(offered, there, sizeof(there)))
+			return (pkg_line(compare, cmp, sizeof(cmp)) &&
+			    cmp[0] == '<');
+	}
+	return (false);
+}
+
+/* pkg upgrade -n: the download's bytes and the install's packages. */
+static bool
+dry_run(int64_t *size, int *packages)
+{
+	static const char *const args[] = { "upgrade", "-n", "-U", NULL };
+	static const char *const lower[] = { "upgrade", "-n", "-U", "-f",
+	    "-r", "NextBSD", NULL };
+	char *out;
+	int rc;
+
+	go_lower = channel_is_lower();
+	rc = pkg_output(go_lower ? lower : args, &out);
+	if (out == NULL)
+		return (false);
+	*size = summary_size(out);
+	*packages = summary_packages(out);
+	free(out);
+	return (rc == 0 || rc == 1);	/* 1: something to do, in some
+					   pkg versions */
+}
+
+/*
+ * Every NextBSD-* package carries the build's version, so after an install
+ * they must all be the meta-package's. pkg goes on without a package the
+ * catalogue lacks (a repository caught half published), which leaves two
+ * builds mixed. True if none is left behind.
+ */
+static bool
+one_build(void)
+{
+	const char *meta[] = { "query", "%v", NULL, NULL };
+	static const char *const all[] = { "query", "%n %v", NULL };
+	char want[128], *out, *line, *next, *v;
+	bool same = true;
+	int i;
+
+	want[0] = '\0';
+	for (i = 0; metas[i] != NULL && want[0] == '\0'; i++) {
+		meta[2] = metas[i];
+		if (!pkg_line(meta, want, sizeof(want)))
+			want[0] = '\0';
+	}
+	if (want[0] == '\0')
+		return (true);	/* no meta-package: nothing to hold it to */
+	if (pkg_output(all, &out) != 0 || out == NULL) {
+		free(out);
+		return (false);
+	}
+	for (line = out; line != NULL && *line != '\0'; line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		if (strncmp(line, "NextBSD-", 8) != 0 ||
+		    (v = strchr(line, ' ')) == NULL)
+			continue;
+		if (strcmp(v + 1, want) != 0) {
+			sh_log("update: %s is not build %s", line, want);
+			same = false;
+		}
+	}
+	free(out);
+	return (same);
 }
 
 /* ---- the restart record ------------------------------------------------ */
@@ -713,6 +870,8 @@ run_download(void)
 {
 	static const char *const args[] = { "upgrade", "-F", "-y", "-U",
 	    NULL };
+	static const char *const lower[] = { "upgrade", "-F", "-y", "-U", "-f",
+	    "-r", "NextBSD", NULL };
 	struct progress pr;
 	int packages;
 
@@ -723,7 +882,8 @@ run_download(void)
 	job->pending = true;
 	available_version(job->available, sizeof(job->available));
 	job->total = job->size;
-	if (job->size > 0 && pkg_events(args, &pr) != 0)
+	if (job->size > 0 &&
+	    pkg_events(go_lower ? lower : args, &pr) != 0)
 		return (SH_UPDATE_FAILED);
 	job->done = job->total;
 	return (SH_UPDATE_DONE);
@@ -733,12 +893,14 @@ static int
 run_install(void)
 {
 	static const char *const args[] = { "upgrade", "-y", "-U", NULL };
+	static const char *const lower[] = { "upgrade", "-y", "-U", "-f",
+	    "-r", "NextBSD", NULL };
 	static const char *const clean[] = { "clean", "-a", "-y", NULL };
 	static char root[PATH_MAX];
-	char name[128], *out;
+	char name[128], before[PATH_MAX + 64], *out;
 	struct progress pr;
 	int64_t size;
-	int pass;
+	int pass, was;
 	bool be = false;
 
 	set_line("Preparing to install");
@@ -767,25 +929,38 @@ run_install(void)
 		job->pending = true;
 		job->total = (int64_t)pr.packages * PKG_UNIT;
 		job->done = 0;
-		if (pkg_events(args, &pr) != 0)
+		if (pkg_events(go_lower ? lower : args, &pr) != 0)
 			goto fail;
 		job->done = job->total;
 	}
 	if (!job->pending)
 		goto fail;	/* there was nothing to install */
+	/* A mix of builds never starts. Only a new boot environment can be
+	 * dropped; over the running system it is too late to. */
+	if (be && !one_build())
+		goto fail;
 	set_line("Finishing up");
 	if (be) {
 		/* The packages the clone was handed are installed now. */
 		(void)pkg_output(clean, &out);
 		free(out);
 		pkg_root = NULL;
+		/* The new version came from the channel it links to. */
+		(void)snprintf(before, sizeof(before), "%s%s", root,
+		    CHANNEL_BEFORE);
+		(void)unlink(before);
 		if (bootenv("commit", name, sizeof(name)) != 0)
 			goto fail;
 		/* And the download, which the running system no longer
 		   needs either. */
 		(void)pkg_output(clean, &out);
 		free(out);
+		/* This version goes back to the channel it came from. */
+		if ((was = channel_before()) != -1 && channel_link(was))
+			sh_log("update: the running version stays on %s",
+			    channels[was]);
 	}
+	(void)unlink(CHANNEL_BEFORE);
 	job->pending = false;
 	restart_record(job->available);
 	return (SH_UPDATE_DONE);
@@ -1064,6 +1239,45 @@ sh_update_set_keep(int keep)
 		(void)unlink(tmp);
 		return (SH_ERR_FAILED);
 	}
+	return (SH_OK);
+}
+
+int
+sh_update_set_channel(const char *channel)
+{
+	struct stat sb;
+	char path[PATH_MAX], text[32];
+	int to = channel_index(channel), from, before;
+
+	if (to == -1)
+		return (SH_ERR_INVALID);
+	if (sh_update_busy() ||
+	    restart_state(NULL, 0) == SH_UPDATE_RESTART_PENDING)
+		return (SH_ERR_BUSY);
+	if ((from = channel_current()) == -1)
+		return (SH_ERR_UNSUPPORTED);
+	(void)snprintf(path, sizeof(path), CHANNEL_DIR "/%s.conf", channel);
+	if (stat(path, &sb) == -1 || !S_ISREG(sb.st_mode))
+		return (SH_ERR_UNSUPPORTED);
+	if (from == to)
+		return (SH_OK);
+	before = channel_before();
+	if (before == -1) {
+		(void)mkdir(STATE_DIR, 0755);
+		(void)snprintf(text, sizeof(text), "%s\n", channels[from]);
+		if (!sh_write_file(CHANNEL_BEFORE, text, strlen(text)))
+			return (SH_ERR_FAILED);
+	}
+	if (!channel_link(to)) {
+		if (before == -1)
+			(void)unlink(CHANNEL_BEFORE);
+		return (SH_ERR_FAILED);
+	}
+	if (before == to)	/* back where this version came from */
+		(void)unlink(CHANNEL_BEFORE);
+	/* What an earlier check found was the other channel's. */
+	if (job != NULL)
+		memset(job, 0, sizeof(*job));
 	return (SH_OK);
 }
 
