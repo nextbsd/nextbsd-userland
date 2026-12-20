@@ -77,5 +77,15 @@
     <string>/var/log/wland.stderr</string>
     <key>StandardErrorPath</key>
     <string>/var/log/wland.stderr</string>
+	<!-- Exempt from the kernel's out-of-memory killer (JetsamPriority 19 =
+	     JETSAM_PRIORITY_CRITICAL, see job_protect_from_oom() in launchd's
+	     core.c). Owns the WLAN association; killed, a headless box loses its only link. Small, and its loss is not undone by a
+	     restart, unlike Xorg, the window manager
+	     and applications, which stay killable on purpose. -->
+	<key>JetsamProperties</key>
+	<dict>
+		<key>JetsamPriority</key>
+		<integer>19</integer>
+	</dict>
 </dict>
 </plist>

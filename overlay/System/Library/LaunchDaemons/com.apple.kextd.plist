@@ -45,5 +45,15 @@
 	<string>/var/log/kextd.log</string>
 	<key>LimitLoadToSessionType</key>
 	<string>System</string>
+	<!-- Exempt from the kernel's out-of-memory killer (JetsamPriority 19 =
+	     JETSAM_PRIORITY_CRITICAL, see job_protect_from_oom() in launchd's
+	     core.c). Loads kernel extensions on demand; killed, hardware that appears later never attaches. Small, and its loss is not undone by a
+	     restart, unlike Xorg, the window manager
+	     and applications, which stay killable on purpose. -->
+	<key>JetsamProperties</key>
+	<dict>
+		<key>JetsamPriority</key>
+		<integer>19</integer>
+	</dict>
 </dict>
 </plist>

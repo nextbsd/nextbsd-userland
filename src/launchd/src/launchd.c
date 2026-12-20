@@ -40,6 +40,9 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#ifdef __FreeBSD__
+#include <sys/procctl.h>
+#endif
 #include <net/if.h>
 #ifdef __FreeBSD__
 #include <net/route.h>
@@ -701,6 +704,20 @@ pid1_magic_init(void)
 	(void)posix_assumes_zero(setsid());
 	(void)posix_assumes_zero(chdir("/"));
 	(void)posix_assumes_zero(setlogin("root"));
+
+#ifdef __FreeBSD__
+	/* The kernel's out-of-memory killer skips pid 1 by number, but the flag
+	 * makes the exemption explicit and independent of that check. Do not
+	 * pass PPROT_INHERIT: every job would then be unkillable, and the
+	 * OOM killer must be able to reclaim memory from applications. Jobs
+	 * opt in individually through JetsamProperties (see
+	 * job_protect_from_oom() in core.c).
+	 */
+	int oom_flags = PPROT_SET;
+	if (procctl(P_PID, getpid(), PROC_SPROTECT, &oom_flags) == -1) {
+		launchd_syslog(LOG_ERR | LOG_CONSOLE, "Could not exempt launchd from the out-of-memory killer: %d: %s.", errno, strerror(errno));
+	}
+#endif
 
 #if !TARGET_OS_EMBEDDED
 	auditinfo_addr_t auinfo = {
