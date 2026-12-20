@@ -52,6 +52,12 @@ on:
         default: ''
         type: string
 
+env:
+  # The release this build publishes, and takes the other repositories' builds
+  # from: `continuous` on main, `beta-build` on the beta branch
+  # (nextbsd/nextbsd#796). The file is the same on both branches.
+  BUILD_RELEASE: ${{ (github.base_ref || github.ref_name) == 'beta' && 'beta-build' || 'continuous' }}
+
 jobs:
   userland:
     name: userland (${{ inputs.arch }})
@@ -59,7 +65,7 @@ jobs:
     container:
       # Per-arch toolchain image: clang cross-compiler at $CROSS_BINDIR,
       # FreeBSD /usr/src + make.py, and the baked kernel-toolchain.
-      image: ghcr.io/nextbsd/nextbsd-toolchain:${{ inputs.arch }}-${{ inputs.fbsd_sha && format('fbsd-{0}', inputs.fbsd_sha) || 'latest' }}
+      image: ghcr.io/nextbsd/nextbsd-toolchain:${{ inputs.arch }}-${{ inputs.fbsd_sha && format('fbsd-{0}', inputs.fbsd_sha) || (github.base_ref || github.ref_name) == 'beta' && 'beta' || 'latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -89,7 +95,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/sysroot"
-          gh release download continuous \
+          gh release download "$BUILD_RELEASE" \
             --repo nextbsd/nextbsd-freebsd-compat \
             --pattern "nextbsd-base-${{ inputs.arch }}.tar.gz" \
             --output /tmp/base.tar.gz --clobber
@@ -186,11 +192,11 @@ jobs:
           WORK: ${{ github.workspace }}/nbimg
         run: |
           mkdir -p art
-          gh release download continuous -R nextbsd/nextbsd-kernel \
+          gh release download "$BUILD_RELEASE" -R nextbsd/nextbsd-kernel \
             --pattern 'nextbsd-kernel-${{ inputs.arch }}.tar.gz' --dir art --clobber
           # Third-party base programs (sudo, zsh, pico) from nextbsd-contrib, so
           # the boot test's SUDO check runs against the real image layout.
-          gh release download continuous -R nextbsd/nextbsd-contrib \
+          gh release download "$BUILD_RELEASE" -R nextbsd/nextbsd-contrib \
             --pattern 'nextbsd-contrib-${{ inputs.arch }}.tar.gz' --dir art --clobber
           # Kext tarballs are per-arch: graphics-kexts-<arch> and freebsd-kexts-<arch>
           # (nextbsd/nextbsd#554), and on amd64 only nvidia-kexts-amd64. assemble-image.sh extracts every tarball into the
@@ -201,13 +207,13 @@ jobs:
           # and replaced it; it is deleted (nextbsd/nextbsd#550).
           # Every kext asset must be there: a missing one fails the lane
           # instead of booting an image without it (nextbsd/nextbsd#552).
-          gh release download continuous -R nextbsd/nextbsd-kernel-extensions-graphics \
+          gh release download "$BUILD_RELEASE" -R nextbsd/nextbsd-kernel-extensions-graphics \
             --pattern "graphics-kexts-${ARCH}.tar.gz" --dir art --clobber
-          gh release download continuous -R nextbsd/nextbsd-kernel-extensions \
+          gh release download "$BUILD_RELEASE" -R nextbsd/nextbsd-kernel-extensions \
             --pattern "freebsd-kexts-${ARCH}.tar.gz" --dir art --clobber
           if [ "$ARCH" = amd64 ]; then
             # NVIDIA (amd64-only) comes from its own repo (nextbsd/nextbsd#548).
-            gh release download continuous -R nextbsd/nextbsd-kernel-extensions-nvidia \
+            gh release download "$BUILD_RELEASE" -R nextbsd/nextbsd-kernel-extensions-nvidia \
               --pattern 'nvidia-kexts-amd64.tar.gz' --dir art --clobber
           fi
           # NOTE (arm64 VirtIOGraphics, was nextbsd-kernel#170): the arm64
@@ -223,7 +229,7 @@ jobs:
           # pkg-free /etc seed: fetch nextbsd-overlays via the API (no git needed
           # in the container) so the stripped userland package's missing /etc is
           # seeded, exactly like nextbsd/build.sh does for the real image.
-          gh api repos/nextbsd/nextbsd-overlays/tarball/main > /tmp/overlays.tar.gz
+          gh api repos/nextbsd/nextbsd-overlays/tarball/${{ (github.base_ref || github.ref_name) == 'beta' && 'beta' || 'main' }} > /tmp/overlays.tar.gz
           mkdir -p "$WORK/seed"
           tar -C "$WORK/seed" --strip-components=1 -xzf /tmp/overlays.tar.gz
           export SEED_ROOTFS="$WORK/seed/rootfs"
