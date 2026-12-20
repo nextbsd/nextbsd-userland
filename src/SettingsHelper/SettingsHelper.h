@@ -196,6 +196,7 @@ int	sh_update_restart(void);
 int	sh_update_start_version(const char *version);
 int	sh_update_remove_version(const char *version);
 int	sh_update_set_keep(int keep);
+int	sh_update_set_channel(const char *channel);
 /* Collect a finished job; is one still running? */
 void	sh_update_reap(void);
 bool	sh_update_busy(void);

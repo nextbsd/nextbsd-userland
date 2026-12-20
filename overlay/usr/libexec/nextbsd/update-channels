@@ -1,0 +1,38 @@
+#!/bin/sh
+# update-channels -- the NextBSD package channels this computer can follow
+# (nextbsd/nextbsd#799), one a line, tab-separated:
+#
+#   <name>	current | -	published | -
+#
+# current: /etc/pkg/NextBSD.conf links to it. published: its catalogue for
+# this architecture answers now. A channel that is neither is left out, so a
+# new one shows up the day it is published. A NextBSD.conf that is no link to
+# a channel's file prints nothing: someone edited it, and it is theirs.
+# Needs no privilege and writes no files. Update.app and serveradmin use it.
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+D=/private/etc/pkg
+
+to=$(readlink "$D/NextBSD.conf") || exit 0
+case "$to" in channels/*.conf) ;; *) exit 0 ;; esac
+current=${to#channels/}; current=${current%.conf}
+case "$(uname -m)" in arm64|aarch64) machine=arm64 ;; *) machine=amd64 ;; esac
+
+# All asked at once. The catalogue is uploaded last, so it stands for the
+# whole channel; its first byte is enough.
+published=$(
+	for c in release beta continuous; do
+		url=$(sed -n 's/^[[:space:]]*url:[[:space:]]*"\(.*\)",*$/\1/p' "$D/channels/$c.conf" 2>/dev/null |
+		    sed "s/\${MACHINE}/$machine/")
+		[ -n "$url" ] || continue
+		( curl -fsSL --connect-timeout 10 --max-time 20 -r 0-0 -o /dev/null \
+		    "$url/packagesite.pkg" 2>/dev/null && echo "$c" ) &
+	done
+	wait
+)
+for c in release beta continuous; do
+	is=-; pub=-
+	[ "$c" = "$current" ] && is=current
+	for p in $published; do [ "$p" = "$c" ] && pub=published; done
+	[ "$is$pub" = "--" ] || printf '%s\t%s\t%s\n' "$c" "$is" "$pub"
+done
