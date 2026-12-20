@@ -35,6 +35,12 @@ on:
         required: false
         default: ''
 
+env:
+  # The release this build publishes, and takes the other repositories' builds
+  # from: `continuous` on main, `beta-build` on the beta branch
+  # (nextbsd/nextbsd#796). The file is the same on both branches.
+  BUILD_RELEASE: ${{ (github.base_ref || github.ref_name) == 'beta' && 'beta-build' || 'continuous' }}
+
 jobs:
   # Host-native suites: the ones that need no CoreFoundation, so they can run
   # on the runner rather than only inside the booted image. autologin-user
@@ -97,7 +103,7 @@ jobs:
 
   publish:
     needs: [host-tests, amd64, arm64]
-    if: github.ref == 'refs/heads/main'
+    if: (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/beta' && github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -110,11 +116,12 @@ jobs:
           mkdir -p out
           find artifacts -name 'nextbsd-userland-*.tar.gz' -exec cp {} out/ \;
           ls -la out/
-      - name: Publish to continuous release
+      - name: Publish to release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: continuous
-          name: Continuous userland build
+          tag_name: ${{ env.BUILD_RELEASE }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ env.BUILD_RELEASE == 'beta-build' && 'Beta' || 'Continuous' }} userland build
           prerelease: true
           fail_on_unmatched_files: true
           files: out/*.tar.gz
