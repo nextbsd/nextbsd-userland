@@ -2015,6 +2015,32 @@ dhcp_worker_link_up(const char *ifname)
 }
 
 /*
+ * A link-up that arrives while the interface's worker is still unwinding
+ * from the link-down before it (a WLAN rejoin takes a few seconds, the
+ * teardown about as long) finds the slot taken, so dhcp_worker_start() is a
+ * no-op, and dhcp_worker_link_up() leaves a stopping worker alone. Without
+ * this the worker exits and nothing ever starts DHCP again. Mark it to
+ * restart instead, the same way a method change does, so its exit runs
+ * service_start(). False if no worker holds the slot any more: it exited
+ * after the start attempt, so the caller can simply start a new one.
+ */
+static bool
+dhcp_worker_restart_after_stop(const char *ifname)
+{
+	struct dhcp_worker *w;
+	bool marked = false;
+
+	pthread_mutex_lock(&g_workers_lock);
+	w = worker_find_locked(ifname);
+	if (w != NULL && w->stop) {
+		w->restart = true;
+		marked = true;
+	}
+	pthread_mutex_unlock(&g_workers_lock);
+	return (marked);
+}
+
+/*
  * link-watch callback — invoked on a libdispatch worker thread for every
  * change to an interface's Link entity (State:/Network/Interface/<if>/Link),
  * published by KernelEventMonitor from PF_ROUTE. `active` reflects the current
@@ -2210,6 +2236,18 @@ on_link_event(const char *ifname, int active, uint32_t lease_cap_secs)
 	if (dhcp_worker_link_up(ifname)) {
 		xlog("link-active(%s) — DHCP has no lease; restarting INIT",
 		    ifname);
+		return;
+	}
+
+	if (dhcp_worker_restart_after_stop(ifname)) {
+		xlog("link-active(%s) — worker still unwinding; DHCP restarts "
+		    "when it exits", ifname);
+		return;
+	}
+	if (dhcp_worker_start(ifname, lease_cap_secs)) {
+		method_lookup(ifname, &method);
+		xlog("link-active(%s) — started %s worker after the old one "
+		    "exited", ifname, ipconfig_method_string(method.method));
 		return;
 	}
 
