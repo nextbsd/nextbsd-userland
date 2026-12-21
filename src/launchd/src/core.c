@@ -5379,7 +5379,13 @@ static void
 job_protect_from_oom(job_t j)
 {
 #ifdef __FreeBSD__
-	if (!j->jetsam_properties || j->jetsam_priority < JETSAM_PRIORITY_CRITICAL) {
+	/*
+	 * A user's launchd has no plist to carry JetsamProperties, yet killing
+	 * it ends that user's whole session, so it is always protected. Its
+	 * agents are not: the flag is not inherited.
+	 */
+	if (!j->per_user && (!j->jetsam_properties ||
+	    j->jetsam_priority < JETSAM_PRIORITY_CRITICAL)) {
 		return;
 	}
 
