@@ -361,6 +361,12 @@ none. Interactive jobs are critical to maintaining a responsive user experience,
 and this key should only be used if an app's ability to be responsive depends
 on it, and cannot be made Adaptive.
 .El
+.It Sy JetsamProperties <dictionary>
+This optional key holds the job's memory-pressure properties. On NextBSD, a
+JetsamPriority of 19 (JETSAM_PRIORITY_CRITICAL) or higher exempts the job's
+process from the kernel's out-of-memory killer. The exemption is not passed to
+processes the job starts. Use it only for small system daemons that the system
+cannot run without, never for applications or the window system.
 .It Sy LegacyTimers <boolean>
 This optional key controls the behavior of timers created by the job. By default
 on OS X Mavericks version 10.9 and later, timers created by launchd jobs are 

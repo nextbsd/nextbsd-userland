@@ -55,6 +55,9 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/kern_memorystatus.h>
+#ifdef __FreeBSD__
+#include <sys/procctl.h>
+#endif
 #include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/in_var.h>
@@ -814,6 +817,7 @@ static kern_return_t job_setup_exit_port(job_t j);
 static void job_setup_fd(job_t j, int target_fd, const char *path, int flags);
 static void job_postfork_become_user(job_t j);
 static void job_postfork_test_user(job_t j);
+static void job_protect_from_oom(job_t j);
 static void job_log_pids_with_weird_uids(job_t j);
 static void job_setup_exception_port(job_t j, task_t target_task);
 #ifdef __FreeBSD__
@@ -5347,11 +5351,61 @@ job_postfork_set_per_user_audit(job_t j)
 }
 #endif
 
+/*
+ * NextBSD: a job whose JetsamProperties ask for a JetsamPriority of
+ * JETSAM_PRIORITY_CRITICAL (19) or higher is exempt from the kernel's
+ * out-of-memory killer. That is the Darwin meaning of the critical band:
+ * the last processes jetsam may kill. FreeBSD has no priority bands, only
+ * a binary exemption, so the threshold is where "last to be killed"
+ * becomes "never".
+ *
+ * Why this matters: vm_pageout_oom() picks the biggest killable process,
+ * and on a small machine under swap exhaustion that included kextd,
+ * configd and the other daemons the desktop cannot run without. Nothing
+ * brings such a daemon back in a state its clients expect.
+ *
+ * Why here: this runs in the forked child before job_postfork_become_user(),
+ * because PROC_SPROTECT needs privilege that a job dropping to an
+ * unprivileged user no longer has. The flag survives execve(2), which is
+ * what protects the job's program. Without PPROT_INHERIT it is not passed
+ * on by fork(2), so helpers the daemon spawns stay killable and a protected
+ * daemon cannot make its whole tree unreclaimable.
+ *
+ * Keep the set of protected jobs small: memory held by a protected process
+ * can never be recovered by killing, so protecting too much turns memory
+ * pressure into a hang instead of the death of one application.
+ */
+static void
+job_protect_from_oom(job_t j)
+{
+#ifdef __FreeBSD__
+	/*
+	 * A user's launchd has no plist to carry JetsamProperties, yet killing
+	 * it ends that user's whole session, so it is always protected. Its
+	 * agents are not: the flag is not inherited.
+	 */
+	if (!j->per_user && (!j->jetsam_properties ||
+	    j->jetsam_priority < JETSAM_PRIORITY_CRITICAL)) {
+		return;
+	}
+
+	int flags = PPROT_SET;
+	if (procctl(P_PID, getpid(), PROC_SPROTECT, &flags) == -1) {
+		// Not fatal: an unprotected daemon is still better than no daemon.
+		job_log_error(j, LOG_ERR | LOG_CONSOLE, "Could not exempt the job from the out-of-memory killer");
+	}
+#else
+	(void)j;
+#endif
+}
+
 void
 job_setup_attributes(job_t j)
 {
 	struct limititem *li;
 	struct envitem *ei;
+
+	job_protect_from_oom(j);
 
 	if (unlikely(j->setnice)) {
 		(void)job_assumes_zero_p(j, setpriority(PRIO_PROCESS, 0, j->nice));
