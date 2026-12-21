@@ -29,6 +29,8 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Not via -I: freebsd-shims also has a dns_sd.h stub that would shadow the real one. */
+#include "../launchd/freebsd-shims/nextbsd_machine_model.h"
 #include "serveradmin.h"
 
 #define	SYSTEM_VERSION	"/System/Library/CoreServices/SystemVersion.plist"
@@ -367,11 +369,7 @@ cmd_status(int argc, char **argv)
 	j_kstr("freebsd", sa_freebsd_release());
 	gethostname(host, sizeof(host));
 	j_kstr("hostname", host);
-	if (kenv(KENV_GET, "smbios.system.product", model, sizeof(model)) <= 0 ||
-	    strcmp(model, "None") == 0) {
-		n = sizeof(model);
-		(void)sysctlbyname("hw.model", model, &n, NULL, 0);
-	}
+	nbmm_model(model, sizeof(model));
 	j_kstr("model", model);
 	n = sizeof(v);
 	if (sysctlbyname("hw.machine_arch", v, &n, NULL, 0) == 0)

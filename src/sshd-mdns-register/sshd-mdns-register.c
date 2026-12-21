@@ -31,6 +31,9 @@
 #include <syslog.h>
 #include <unistd.h>
 
+/* Not via -I: freebsd-shims also has a dns_sd.h stub that would shadow the real one. */
+#include "../launchd/freebsd-shims/nextbsd_machine_model.h"
+
 #define	SYSTEM_VERSION	"/System/Library/CoreServices/SystemVersion.plist"
 /* serveradmin(8)'s protocol (src/serveradmin/serveradmin.h). */
 #define	SA_PROTOCOL	"1"
@@ -84,17 +87,12 @@ main(void)
 	DNSServiceRef ssh = NULL, admin = NULL;
 	TXTRecordRef txt;
 	char model[256] = "", version[64], buf[64];
-	size_t n = sizeof(model);
 	pid_t parent = getppid();
 	struct kevent ev;
 	int kq;
 
 	openlog("sshd-mdns-register", LOG_PID, LOG_DAEMON);
-	if (kenv(KENV_GET, "smbios.system.product", model, sizeof(model)) <= 0 ||
-	    strcmp(model, "None") == 0) {
-		n = sizeof(model);
-		(void)sysctlbyname("hw.model", model, &n, NULL, 0);
-	}
+	nbmm_model(model, sizeof(model));
 	plist_string("ProductVersion", version, sizeof(version));
 	plist_string("ProductBuildVersion", buf, sizeof(buf));
 	if (buf[0] != '\0') {
