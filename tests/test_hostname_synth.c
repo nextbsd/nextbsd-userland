@@ -15,11 +15,12 @@
 #include <nextbsd_hostname_synth.h>
 
 static void
-check(const char *version, const char *product, const char *want)
+check_fdt(const char *version, const char *product, const char *fdt,
+    const char *want)
 {
 	char got[NBHS_NAME_MAX + 1];
 
-	nbhs_synthesize_from(version, product, got, sizeof(got));
+	nbhs_synthesize_from(version, product, fdt, got, sizeof(got));
 	if (strcmp(got, want) != 0) {
 		printf("HOSTNAME-SYNTH-FAIL: (%s, %s) -> '%s', want '%s'\n",
 		    version ? version : "NULL", product ? product : "NULL",
@@ -28,9 +29,31 @@ check(const char *version, const char *product, const char *want)
 	}
 }
 
+static void
+check(const char *version, const char *product, const char *want)
+{
+	check_fdt(version, product, NULL, want);
+}
+
 int
 main(void)
 {
+	/* Device tree boards have no SMBIOS: name from hw.fdt.model. */
+	check_fdt(NULL, NULL, "Raspberry Pi Zero 2 W Rev 1.0",
+	    "RaspberryPiZero2");
+	check_fdt(NULL, NULL, "Raspberry Pi 4 Model B Rev 1.1",
+	    "RaspberryPi4");
+	check_fdt(NULL, NULL, "Raspberry Pi 500 Rev 1.0", "RaspberryPi500");
+	check_fdt(NULL, NULL, "Raspberry Pi 5 Model B Rev 1.0",
+	    "RaspberryPi5");
+	check_fdt(NULL, NULL, "Raspberry Pi 3 Model B Plus Rev 1.3",
+	    "RaspberryPi3");
+	check_fdt(NULL, NULL, "Raspberry Pi Zero W Rev 1.1",
+	    "RaspberryPiZeroW");
+	/* SMBIOS wins when both exist. */
+	check_fdt(NULL, "Raspberry Pi 500 Rev 1.0", "Raspberry Pi 4 Model B",
+	    "Raspberry-Pi-500");
+	check_fdt(NULL, NULL, NULL, "NextBSD");
 	/* Stop at the model number; the board revision is not part of it. */
 	check(NULL, "Raspberry Pi 500 Rev 1.0", "Raspberry-Pi-500");
 	check(NULL, "Raspberry Pi 5 Model B Rev 1.0", "Raspberry-Pi-5");
@@ -61,7 +84,7 @@ main(void)
 	{
 		char small[6];
 
-		nbhs_synthesize_from("1.2", "VirtualBox", small,
+		nbhs_synthesize_from("1.2", "VirtualBox", NULL, small,
 		    sizeof(small));
 		assert(strcmp(small, "Virtu") == 0);
 	}
