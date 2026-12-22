@@ -121,9 +121,21 @@ turns on
 .Xr serverd 8 ,
 which starts the jails set to start at boot.
 .Cm upgrade
-snapshots the base, upgrades it and restarts each jail once;
+snapshots the base, records the version it upgrades from on the snapshot
+.Pq Li org.nextbsd.jail:base-version ,
+upgrades it and restarts each jail once.
+.Cm status
+answers
+.Li can_revert
+while that snapshot exists, and
+.Li revert_version ,
+the version it holds.
 .Cm revert
-returns to the snapshot.
+returns to the snapshot and, once the base is at that version again,
+destroys it, so there is nothing more to go back to until the next
+upgrade; otherwise it fails with
+.Li not-reverted
+and keeps the snapshot.
 .Cm remove ,
 once no jails are left, turns
 .Xr serverd 8

@@ -251,25 +251,59 @@ jail_pkg(const char *root, const char *const extra[], char **err)
 	return (ok_);
 }
 
-static const char *
-base_version(void)
+/* USERLAND_VERSION from <root>/bin/freebsd-version; empty if none. */
+static void
+version_in(const char *root, char *v, size_t len)
 {
-	static char v[64];
 	char p[PATH_MAX], line[256];
 	FILE *f;
 
 	v[0] = '\0';
-	snprintf(p, sizeof(p), BASE_MNT "/bin/freebsd-version");
+	snprintf(p, sizeof(p), "%s/bin/freebsd-version", root);
 	if ((f = fopen(p, "r")) == NULL)
-		return (NULL);
+		return;
 	while (fgets(line, sizeof(line), f) != NULL)
 		if (strncmp(line, "USERLAND_VERSION=\"", 18) == 0) {
-			strlcpy(v, line + 18, sizeof(v));
+			strlcpy(v, line + 18, len);
 			v[strcspn(v, "\"")] = '\0';
 		}
 	fclose(f);
+}
+
+static const char *
+base_version(void)
+{
+	static char v[64];
+
+	version_in(BASE_MNT, v, sizeof(v));
 	return (v[0] != '\0' ? v : NULL);
 }
+
+/* The snapshot jailbase upgrade takes first, and jailbase revert returns to. */
+#define	BEFORE_UPGRADE	"before-upgrade"
+
+/* The version the base had when that snapshot was taken: recorded on it by
+ * jailbase upgrade, or, for one taken before it recorded it, read from the
+ * snapshot's own freebsd-version. Empty if there's no snapshot. */
+static void
+snapshot_version(const char *snap, char *v, size_t len)
+{
+	const char *a[] = { ZFS, "get", "-H", "-o", "value",
+	    PROP "base-version", snap, NULL };
+	struct sa_out o;
+
+	v[0] = '\0';
+	if (sa_run(a, &o)) {
+		strlcpy(v, o.out, len);
+		v[strcspn(v, "\n")] = '\0';
+		if (strcmp(v, "-") == 0)
+			v[0] = '\0';
+	}
+	sa_out_free(&o);
+	if (v[0] == '\0')
+		version_in(BASE_MNT "/.zfs/snapshot/" BEFORE_UPGRADE, v, len);
+}
+
 
 /* 15.1-RELEASE-p7 -> 15.1-RELEASE */
 static void
@@ -1346,12 +1380,24 @@ cmd_jailbase(int argc, char **argv)
 			const char *a[] = { ZFS, "list", "-H", "-t", "snapshot",
 			    "-o", "name", snap, NULL };
 			struct sa_out o;
+			bool can;
 
 			j_obj();
 			j_kstr("version", v);
-			snprintf(snap, sizeof(snap), "%s@before-upgrade", ds_base);
-			j_kbool("can_revert", sa_run(a, &o));
+			snprintf(snap, sizeof(snap), "%s@" BEFORE_UPGRADE, ds_base);
+			/* Go Back is there while the snapshot is: after an
+			 * upgrade, or one that stopped partway. Going back
+			 * removes it. */
+			can = sa_run(a, &o);
 			sa_out_free(&o);
+			j_kbool("can_revert", can);
+			if (can) {
+				char was[64];
+
+				snapshot_version(snap, was, sizeof(was));
+				if (was[0] != '\0')
+					j_kstr("revert_version", was);
+			}
 			j_end();
 		} else
 			j_null();
@@ -1444,7 +1490,23 @@ cmd_jailbase(int argc, char **argv)
 
 		if (base_version() == NULL)
 			sa_fail("no-base", "the base system isn't set up");
-		snprintf(snap, sizeof(snap), "%s@before-upgrade", ds_base);
+		char before[64], from[64];
+		bool reverted = true;
+
+		snprintf(snap, sizeof(snap), "%s@" BEFORE_UPGRADE, ds_base);
+		strlcpy(from, base_version(), sizeof(from));
+		snapshot_version(snap, before, sizeof(before));
+		if (argv[0][0] == 'r') {
+			const char *l[] = { ZFS, "list", "-H", "-t", "snapshot",
+			    "-o", "name", snap, NULL };
+			struct sa_out o;
+			bool there = sa_run(l, &o);
+
+			sa_out_free(&o);
+			if (!there)
+				sa_fail("no-snapshot", "there's no upgrade to go "
+				    "back from");
+		}
 		n = jail_names(&c);
 		was = calloc((size_t)c + 1, sizeof(*was));
 		sa_job_begin();
@@ -1464,6 +1526,15 @@ cmd_jailbase(int argc, char **argv)
 			(void)sa_run(d, &o);
 			sa_out_free(&o);
 			sa_must("zfs snapshot", s);
+			/* What Go Back returns to, and how it checks it did. */
+			{
+				char pv[120];
+				const char *sp[] = { ZFS, "set", pv, snap, NULL };
+
+				snprintf(pv, sizeof(pv), PROP "base-version=%s", from);
+				(void)sa_run(sp, &o);
+				sa_out_free(&o);
+			}
 			sa_step("upgrade", 3, 4, "Upgrade the base system");
 			if (!jail_pkg(BASE_MNT, ex, &err)) {
 				for (int i = 0; i < c; i++)
@@ -1474,7 +1545,22 @@ cmd_jailbase(int argc, char **argv)
 			}
 		} else {
 			const char *r[] = { ZFS, "rollback", "-r", snap, NULL };
+			const char *d[] = { ZFS, "destroy", snap, NULL };
+			const char *now;
+			struct sa_out o;
+
 			sa_must("zfs rollback", r);
+			/* Back at the version the snapshot holds? Then there's
+			 * nothing more to go back to: the snapshot goes, and
+			 * Go Back with it. (Not ZFS's written@: a rollback
+			 * leaves a few KB of the file system's own records.) */
+			now = base_version();
+			reverted = now != NULL &&
+			    (before[0] == '\0' || strcmp(now, before) == 0);
+			if (reverted) {
+				(void)sa_run(d, &o);
+				sa_out_free(&o);
+			}
 		}
 		sa_step("start", 4, 4, "Start jails");
 		for (int i = 0; i < c; i++) {
@@ -1484,6 +1570,11 @@ cmd_jailbase(int argc, char **argv)
 			if (was[i])
 				start_jail(n[i]);
 		}
+		if (!reverted)
+			sa_fail("not-reverted", "The base system is at %s, not "
+			    "%s as before the upgrade, so Go Back is still there.",
+			    base_version() != NULL ? base_version() :
+			    "an unknown version", before);
 		j_obj();
 		j_kstr("version", base_version());
 		j_end();
