@@ -69,7 +69,8 @@
 #include <linux/sockios.h>
 #endif
 #if defined(__FreeBSD__)
-#include <kenv.h>                   // SMBIOS system-product name -> _device-info "model="
+#include <kenv.h>
+#include "nextbsd_machine_model.h" // machine model -> _device-info "model="
 #endif
 
 #include "mDNSUNP.h"
@@ -2047,10 +2048,10 @@ mDNSlocal mDNSBool mDNSPlatformInit_CanReceiveUnicast(void)
 // Fill in m->HIHardware with the machine model, used by mDNSResponder to
 // build the host's _device-info "model=" TXT (this mirrors Apple's macOS
 // platform layer, which populates HIHardware from the hardware model).
-// On NextBSD the model comes from the SMBIOS system-product name (kenv
-// smbios.system.product) — the Mac model identifier on real Apple hardware
-// (e.g. "MacBookPro15,1"), the hypervisor product in a VM. When SMBIOS is
-// empty or unavailable we fall back to "NextBSD". HIHardware is a
+// On NextBSD the model comes from nextbsd_machine_model.h: the SMBIOS
+// system-product name (the Mac model identifier on Apple hardware, the
+// hypervisor product in a VM), else the device tree model of an ARM board
+// such as "Raspberry Pi Zero 2 W", else the CPU name. HIHardware is a
 // length-prefixed string (c[0] = length); clamp it so "model=" + model
 // fits an inline-storage TXT record (see UpdateDeviceInfoRecord).
 mDNSlocal void SetupDeviceModel(mDNS *const m)
@@ -2062,17 +2063,11 @@ mDNSlocal void SetupDeviceModel(mDNS *const m)
     int len = 0;
 
 #if defined(__FreeBSD__)
-    if (kenv(KENV_GET, "smbios.system.product", model, (int)sizeof(model)) > 0)
-        for (len = 0; len < (int)sizeof(model) && model[len] != '\0'; len++)
-            continue;
+    nbmm_model(model, sizeof(model));
+#else
+    (void)snprintf(model, sizeof(model), "%s", "NextBSD");
 #endif
-
-    if (len <= 0)
-    {
-        static const char fallback[] = "NextBSD";
-        len = (int)(sizeof(fallback) - 1);
-        mDNSPlatformMemCopy(model, fallback, (mDNSu32)len);
-    }
+    len = (int)strlen(model);
     if (len > kMaxModelLen) len = kMaxModelLen;
 
     m->HIHardware.c[0] = (mDNSu8)len;

@@ -23,7 +23,13 @@
  *   3. The firmware's capitalisation is kept and nothing is appended: two
  *      machines of one model on a network are told apart by mDNSResponder's
  *      own conflict renaming, as on macOS.
- *   4. No usable value at all: "NextBSD".
+ *   4. No SMBIOS (ARM boards boot from a device tree): use the device tree
+ *      model (sysctl hw.fdt.model, the string About This Computer shows),
+ *      without its " Rev x.y" tail, cut after the model number and joined
+ *      without separators: "Raspberry Pi Zero 2 W Rev 1.0" is
+ *      "RaspberryPiZero2", "Raspberry Pi 4 Model B Rev 1.1" is
+ *      "RaspberryPi4". No word limit there, or "Zero 2" would lose its 2.
+ *   5. No usable value at all: "NextBSD".
  */
 #ifndef _NEXTBSD_HOSTNAME_SYNTH_H_
 #define _NEXTBSD_HOSTNAME_SYNTH_H_
@@ -34,11 +40,15 @@
 #include <string.h>
 #ifdef __FreeBSD__
 #include <kenv.h>
+#include <sys/types.h>
+#include <sys/sysctl.h>
 #endif
 
 #define NBHS_SLUG_MAX		40
 #define NBHS_NAME_MAX		63	/* DNS label limit, excluding NUL */
 #define NBHS_WORDS_MAX		3
+#define NBHS_WORDS_SCAN		16
+#define NBHS_WORDS_UNLIMITED	NBHS_WORDS_SCAN
 #define NBHS_LAST_RESORT	"NextBSD"
 
 /* A word: a run of letters and digits. */
@@ -48,8 +58,6 @@ struct nbhs_word {
 	int		 letters;
 	int		 digits;
 };
-
-#define NBHS_WORDS_SCAN		16
 
 static inline size_t
 nbhs_split(const char *raw, struct nbhs_word *w, size_t max)
@@ -96,7 +104,8 @@ nbhs_has_word(const struct nbhs_word *w, size_t n)
  * "1.2" as its version, which names nothing.
  */
 static inline size_t
-nbhs_name_from(const char *raw, char *out, size_t outsz)
+nbhs_name_build(const char *raw, char *out, size_t outsz, size_t words_max,
+    int separator)
 {
 	struct nbhs_word w[NBHS_WORDS_SCAN];
 	size_t n, i, len = 0, kept = 0;
@@ -120,18 +129,49 @@ nbhs_name_from(const char *raw, char *out, size_t outsz)
 		    i + 1 < n && w[i + 1].digits > 0 &&
 		    w[i + 1].len > w[i].len)
 			continue;
-		if (len + (len > 0) + w[i].len > NBHS_SLUG_MAX ||
-		    len + (len > 0) + w[i].len >= outsz)
+		if (len + (len > 0 && separator) + w[i].len > NBHS_SLUG_MAX ||
+		    len + (len > 0 && separator) + w[i].len >= outsz)
 			break;
-		if (len > 0)
-			out[len++] = '-';
+		if (len > 0 && separator)
+			out[len++] = separator;
 		(void)memcpy(out + len, w[i].p, w[i].len);
 		len += w[i].len;
 		out[len] = '\0';
-		if (model || ++kept == NBHS_WORDS_MAX)
+		if (model || ++kept == words_max)
 			break;
 	}
 	return (len);
+}
+
+static inline size_t
+nbhs_name_from(const char *raw, char *out, size_t outsz)
+{
+	return (nbhs_name_build(raw, out, outsz, NBHS_WORDS_MAX, '-'));
+}
+
+/*
+ * Name from a device tree model. The " Rev x.y" tail is the board revision,
+ * not the model, and its digits would otherwise end the name too late.
+ */
+static inline size_t
+nbhs_name_from_fdt(const char *raw, char *out, size_t outsz)
+{
+	char model[256];
+	char *rev;
+
+	if (outsz == 0) {
+		return (0);
+	}
+	out[0] = '\0';
+	if (raw == NULL) {
+		return (0);
+	}
+	(void)snprintf(model, sizeof(model), "%s", raw);
+	rev = strstr(model, " Rev ");
+	if (rev != NULL) {
+		*rev = '\0';
+	}
+	return (nbhs_name_build(model, out, outsz, NBHS_WORDS_UNLIMITED, 0));
 }
 
 /*
@@ -141,8 +181,8 @@ nbhs_name_from(const char *raw, char *out, size_t outsz)
  * (tests/test_hostname_synth.c).
  */
 static inline void
-nbhs_synthesize_from(const char *version, const char *product, char *out,
-    size_t outsz)
+nbhs_synthesize_from(const char *version, const char *product,
+    const char *fdt_model, char *out, size_t outsz)
 {
 	struct nbhs_word w[NBHS_WORDS_SCAN];
 	char name[NBHS_NAME_MAX + 1];
@@ -155,7 +195,8 @@ nbhs_synthesize_from(const char *version, const char *product, char *out,
 		pick = version;
 	if (nbhs_name_from(pick, name, sizeof(name)) == 0 &&
 	    nbhs_name_from(pick == product ? version : product, name,
-	    sizeof(name)) == 0)
+	    sizeof(name)) == 0 &&
+	    nbhs_name_from_fdt(fdt_model, name, sizeof(name)) == 0)
 		(void)snprintf(name, sizeof(name), "%s", NBHS_LAST_RESORT);
 	(void)snprintf(out, outsz, "%s", name);
 }
@@ -175,16 +216,25 @@ nbhs_read_kenv(const char *key, char *buf, size_t bufsz)
 	return (buf);
 }
 
-/* Synthesize the hostname from this machine's SMBIOS kenv values. */
+/* Synthesize the hostname from this machine's SMBIOS kenv values, or from
+ * the device tree model where there is no SMBIOS. */
 static inline void
 nbhs_synthesize(char *out, size_t outsz)
 {
-	char version[256], product[256];
+	char version[256], product[256], fdt[256];
+	size_t fdtlen = sizeof(fdt) - 1;
+	const char *fdtp = NULL;
+
+	if (sysctlbyname("hw.fdt.model", fdt, &fdtlen, NULL, 0) == 0 &&
+	    fdtlen > 0) {
+		fdt[fdtlen] = '\0';
+		fdtp = fdt;
+	}
 
 	nbhs_synthesize_from(
 	    nbhs_read_kenv("smbios.system.version", version, sizeof(version)),
 	    nbhs_read_kenv("smbios.system.product", product, sizeof(product)),
-	    out, outsz);
+	    fdtp, out, outsz);
 }
 #endif /* __FreeBSD__ */
 
