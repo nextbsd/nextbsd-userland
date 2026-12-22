@@ -46,6 +46,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/sysctl.h>
 
 #include <mach/mach.h>		/* vm_allocate, vm_deallocate */
 #include <mach/mig_errors.h>	/* mig_reply_error_t, MIG_BAD_* */
@@ -1117,6 +1118,49 @@ serve_kextmanager(mach_msg_header_t *req)
 }
 
 /*
+ * Load the display driver before serving any request. The kernel sends kextd
+ * one load request and the next ones only after that load, in device tree
+ * order: on a Wyse 5070 WLAN, Ethernet, SMBus and ACPI WMI were loaded before
+ * the display, so the console and the display server came up seconds late.
+ * The screen is what the user waits for, so every PCI display device
+ * (FreeBSD attaches vgapci to each one first) gets its driver now; requests
+ * the kernel sends for it later find the driver loaded.
+ */
+static void
+load_display_drivers(int fd)
+{
+	struct iocat_lookup lu;
+	char name[64], pnp[256];
+	unsigned int vendor, device;
+	const char *v, *d;
+	size_t len;
+	int unit;
+
+	for (unit = 0; unit < 8; unit++) {
+		snprintf(name, sizeof(name), "dev.vgapci.%d.%%pnpinfo", unit);
+		len = sizeof(pnp) - 1;
+		if (sysctlbyname(name, pnp, &len, NULL, 0) != 0)
+			continue;
+		pnp[len] = '\0';
+		v = strstr(pnp, "vendor=");
+		d = strstr(pnp, "device=");
+		if (v == NULL || d == NULL)
+			continue;
+		vendor = (unsigned int)strtoul(v + 7, NULL, 0);
+		device = (unsigned int)strtoul(d + 7, NULL, 0);
+		memset(&lu, 0, sizeof(lu));
+		lu.match = (uint32_t)((device << 16) | (vendor & 0xffff));
+		if (ioctl(fd, IOCATIOCLOOKUP, &lu) != 0)
+			continue;
+		lu.bundle_id[sizeof(lu.bundle_id) - 1] = '\0';
+		if (verbose)
+			printf("kextd: display vgapci%d (0x%08x): loading %s first\n",
+			    unit, lu.match, lu.bundle_id);
+		load_bundle(lu.bundle_id);
+	}
+}
+
+/*
  * Watch mode (the real daemon, U1/K3b): register HOST_KEXTD_PORT so the kernel
  * matcher can reach us, push the repo's personalities into the IOCatalogue
  * (which, with push-triggers-match, fires load requests for already-unmatched
@@ -1193,6 +1237,8 @@ do_watch(int fd, const char *repo)
 			printf("kextd: pushed %d personalities\n", pushed);
 		CFRelease(personalities);
 	}
+
+	load_display_drivers(fd);
 
 	if (verbose)
 		printf("kextd: ready\n");
