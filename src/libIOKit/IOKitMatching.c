@@ -2,7 +2,8 @@
  * IOKitMatching.c — libIOKit iter 2: properties + matching.
  *
  * Translates the kernel /dev/ioregistry nvlist-shaped property bag
- * (IOREGIOCPROPS, carrying NV_TYPE_STRING, NV_TYPE_NUMBER and NV_TYPE_BOOL)
+ * (IOREGIOCPROPS, carrying NV_TYPE_STRING, NV_TYPE_NUMBER, NV_TYPE_BOOL and
+ * NV_TYPE_BINARY, which become CFString, CFNumber, CFBoolean and CFData)
  * into a CFDictionary, and Apple-style IOService matching dictionaries into the
  * flat kernel `struct ioreg_criteria` used by IOREGIOC{LOOKUP,WATCH}. The
  * understood matching keys are IOProviderClass / IOClass (→ `classname`)
@@ -91,6 +92,21 @@ nvlist_to_cfdict(const nvlist_t *nv, CFAllocatorRef allocator)
 			CFDictionarySetValue(d, ck, nvlist_get_bool(nv, key) ?
 			    kCFBooleanTrue : kCFBooleanFalse);
 			break;
+		case NV_TYPE_BINARY: {
+			/* OSData on Darwin, e.g. IODisplayEDID
+			 * (nextbsd/nextbsd#1064). */
+			const void *bytes;
+			size_t size;
+			CFDataRef cv;
+
+			bytes = nvlist_get_binary(nv, key, &size);
+			cv = CFDataCreate(allocator, bytes, (CFIndex)size);
+			if (cv != NULL) {
+				CFDictionarySetValue(d, ck, cv);
+				CFRelease(cv);
+			}
+			break;
+		}
 		default:
 			/* unknown type — skip */
 			break;
