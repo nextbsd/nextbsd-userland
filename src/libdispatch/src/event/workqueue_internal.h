@@ -36,5 +36,10 @@ void _dispatch_workq_worker_unregister(dispatch_queue_global_t root_q);
 #define HAVE_DISPATCH_WORKQ_MONITORING 0
 #endif
 
+#if HAVE_DISPATCH_WORKQ_MONITORING
+/* NextBSD (#1119): a push to a root queue re-arms a parked monitor */
+void _dispatch_workq_monitor_wake(dispatch_queue_global_t root_q);
+#endif
+
 #endif /* __DISPATCH_WORKQUEUE_INTERNAL__ */
 
