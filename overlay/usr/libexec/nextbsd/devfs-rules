@@ -1,0 +1,27 @@
+#!/bin/sh
+# devfs-rules -- load /etc/devfs.rules into /dev's devfs ruleset.
+#
+# NextBSD has no rc and no devd, so nothing loaded devfs rules: device
+# nodes kept the modes their drivers gave them. This one-shot
+# (org.nextbsd.devfs-rules, RunAtLoad) reads every "add ..." line of
+# /etc/devfs.rules into ruleset 10, applies it to the nodes already in
+# /dev, and makes it /dev's ruleset so the kernel applies it to nodes
+# created later as well (a keyboard plugged in after boot).
+# A rule devfs refuses is reported on stderr and the rest still load; the
+# exit status is 0 regardless, so launchd does not retry a bad file.
+# nextbsd/nextbsd#1132.
+set -u
+RULES=${1:-/etc/devfs.rules}
+SET=10
+DEV=/dev
+[ -r "$RULES" ] || exit 0
+/sbin/devfs rule -s $SET delset 2>/dev/null
+while read -r verb rest; do
+	case "$verb" in
+	add) eval /sbin/devfs rule -s $SET add "$rest" ||
+	    echo "devfs-rules: rule refused: add $rest" >&2 ;;
+	esac
+done < "$RULES"
+/sbin/devfs -m $DEV ruleset $SET
+/sbin/devfs -m $DEV rule -s $SET applyset
+exit 0
