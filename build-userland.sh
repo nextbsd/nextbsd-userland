@@ -1997,6 +1997,7 @@ $TCC -fblocks $TUNDEF -o "$TESTDIR/iokittest"      "$SRC/libIOKit/iokittest.c"  
 $TCC -fblocks $TUNDEF -o "$TESTDIR/iokitmatchtest" "$SRC/libIOKit/iokitmatchtest.c" $IOA
 $TCC -fblocks $TUNDEF -o "$TESTDIR/iokitnotifytest" "$SRC/libIOKit/iokitnotifytest.c" $IOB
 $TCC -fblocks $TUNDEF -I"$SRC/libIOKit" -o "$TESTDIR/iokitnotifyrt" "$SRC/libIOKit/iokitnotifyrt.c" $IOB
+$TCC -fblocks $TUNDEF -o "$TESTDIR/iokitfbacktest" "$SRC/libIOKit/iokitfbacktest.c" $IOB
 
 comp "mDNS / DiskArbitration tests"
 $TCC $TUNDEF $LAUNCHINC -o "$TESTDIR/mdnstest" "$SRC/mDNSResponder/mdnstest.c" -llaunch -lsystem_kernel

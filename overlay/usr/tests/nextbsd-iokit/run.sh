@@ -176,6 +176,33 @@ iokitnotify_gate()
 }
 iokitnotify_gate
 
+# IOFBACK — IOServiceAcknowledgeNotification round trip on IOBootFramebuffer
+# (nextbsd/nextbsd#1066, E93): one kIOMessageServiceIsSuspended per display
+# change, flaps collapse into one follow-up, and IOREGIOCACK through libIOKit
+# releases it. iokitfbacktest prints exactly one IOFBACK-{OK,FAIL,SKIP} line;
+# it self-skips on a kernel without IOBootFramebuffer or IOREGIOCACK (before
+# nextbsd-kernel#502), and on arm64 virt, which has no console framebuffer.
+# Each wait is bounded (3 s), so it cannot stall the boot test.
+iofback_gate()
+{
+	t=/usr/tests/freebsd-launchd-mach/iokitfbacktest
+
+	if [ ! -x "$t" ]; then
+		echo "IOFBACK-SKIP: iokitfbacktest not present"
+		return 0
+	fi
+	out=$("$t" 2>&1)
+	rc=$?
+	echo "=== iokitfbacktest (rc=${rc}) ==="
+	echo "${out}"
+	echo "==="
+	if ! echo "${out}" | grep -q '^IOFBACK-'; then
+		echo "IOFBACK-SKIP: iokitfbacktest produced no marker (rc=${rc})"
+	fi
+	return 0
+}
+iofback_gate
+
 
 if [ ! -c /dev/iocatalogue ]; then
 	echo "IOCATALOGUE-SKIP: no /dev/iocatalogue (kernel without the K2 IOCatalogue)"

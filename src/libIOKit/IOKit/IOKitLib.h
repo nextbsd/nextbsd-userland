@@ -391,6 +391,12 @@ kern_return_t	IOServiceAddMatchingNotification(
  *   kIOMessageServiceIsTerminated — the service departed. This is the last
  *       message; the registration is inactive afterwards, and the caller
  *       still releases `*notification`.
+ *   kIOMessageServiceIsSuspended — on an IOFramebuffer: a display was
+ *       connected or disconnected. argument[0] is 1 and argument[1] the
+ *       connect count, the message's reference. The framebuffer sends no
+ *       further one until a client answers with
+ *       IOServiceAcknowledgeNotification(service, argument[1]); changes
+ *       that arrive meanwhile collapse into one follow-up.
  *
  * `*notification` is the registration. IOObjectRelease on it unregisters:
  * no callback for it starts after the release (one already handed to a
@@ -449,6 +455,21 @@ kern_return_t	IOServiceAddInterestNotification(
 		    IOServiceInterestCallback callback,
 		    void *refCon,
 		    io_object_t *notification);
+
+/*
+ * IOServiceAcknowledgeNotification — Darwin's io_service_acknowledge_
+ * notification: answer an interest message that waits for one, giving the
+ * reference it carried. The caller must hold a kIOGeneralInterest
+ * registration on `service` in this process. Returns KERN_SUCCESS,
+ * KERN_INVALID_ARGUMENT for a NULL or non-entry service, kIOReturnNotFound if
+ * it departed, kIOReturnNotPermitted without an interest registration on it,
+ * kIOReturnBadArgument if `reference` is not the outstanding one (or nothing
+ * is outstanding), kIOReturnUnsupported if the service takes no
+ * acknowledgements or the kernel predates them, kIOReturnNoDevice without
+ * /dev/ioregistry.
+ */
+kern_return_t	IOServiceAcknowledgeNotification(io_service_t service,
+		    uint64_t reference);
 
 /*
  * iter 5 — bus quiescence -----------------------------------------
