@@ -147,6 +147,7 @@ eval spawn $env(QEMU) \
     -drive file=$img,format=raw,if=virtio \
     $env(NET_ARGS) \
     $env(VIDEO_ARGS) \
+    -smbios type=1,sku=NextBSD-CI \
     -display none -serial stdio \
     -no-reboot
 
