@@ -1,0 +1,14 @@
+# /etc/devfs.rules: NextBSD's device permissions (nextbsd/nextbsd#1132).
+#
+# org.nextbsd.devfs-rules loads every "add" line below into devfs ruleset
+# 10 and makes it the ruleset of /dev, so nodes created later (a keyboard
+# plugged in after boot) get the same permissions; no devd. One ruleset
+# only: section headers are ignored.
+[nextbsd=10]
+
+# WindowServer runs as _windowserver in group video. DRM already creates
+# /dev/drm/* (dri/card*, dri/renderD*) root:video 0660; evdev creates
+# input/event* root:wheel 0600, so the display server could not open a
+# keyboard or mouse that appears after it dropped root.
+add path 'drm/*' mode 0660 group video
+add path 'input/event*' mode 0660 group video
