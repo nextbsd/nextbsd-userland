@@ -877,10 +877,13 @@ fi
 # the selected console at the head of cn_devlist). Assert there is exactly one
 # login job, and that the terminal the rule picks is owned by getty, or by a
 # login or shell if someone is already signed in there.
-# org.nextbsd.getty.screen is the one other job allowed (nextbsd/nextbsd#838):
-# when the login went to a serial port and there is a screen that isn't
-# /dev/console, it puts a plain login prompt on ttyv0 so the monitor isn't
-# black. Everywhere else it sleeps. Any third org.nextbsd.getty* job fails.
+# org.nextbsd.getty.screen is the one other job allowed (nextbsd/nextbsd#838,
+# #1114): launchd starts it only while no org.nextbsd.WindowServer job is
+# loaded (KeepAlive OtherJobEnabled), and it serves ttyv0 -- the login itself
+# on a boot without a serial console, a plain prompt beside a serial login.
+# Any third org.nextbsd.getty* job fails. Neither job may poll: no getty
+# job's shell may still be running a wait loop (the old launchctl-list /
+# sleep 60 loop).
 echo "==> getty: one job, on the terminal the loader settings pick"
 getty_jobs=$(launchctl list 2>/dev/null | awk '$3 ~ /^org\.nextbsd\.getty/ && $3 != "org.nextbsd.getty.screen" { n++ } END { print n + 0 }')
 if [ "$getty_jobs" -ne 1 ] || ! launchctl list 2>/dev/null | awk '$3 == "org.nextbsd.getty" { f = 1 } END { exit !f }'; then
@@ -907,14 +910,20 @@ else
     fi
     # The screen's own prompt, where the rule above sent the login elsewhere.
     if [ "$getty_want" = console ] && [ -c /dev/ttyv0 ] && [ "$getty_tty" != ttyv0 ] &&
-        ! launchctl list io.github.gershwin-desktop.loginwindow >/dev/null 2>&1 &&
-        ! launchctl list org.nextbsd.loginwindow >/dev/null 2>&1; then
+        ! launchctl list org.nextbsd.WindowServer >/dev/null 2>&1; then
         screen_owner=$(ps -A -o tty= -o command= 2>/dev/null | awk '$1 == "ttyv0" || $1 == "v0" { $1 = ""; sub(/^ /, ""); print; exit }')
         if [ -n "$screen_owner" ]; then
             echo "GETTY-SCREEN-OK: login on $getty_tty, and the screen (ttyv0) served by: $screen_owner"
         else
             echo "GETTY-FAIL: login on $getty_tty and a screen with no login prompt (org.nextbsd.getty.screen)"
         fi
+    fi
+    # No polling (#1114): no shell left looping on launchctl list or sleep 60.
+    getty_poll=$(ps -A -o command= 2>/dev/null | grep -E 'launchctl list .*loginwindow|^sleep (60|3600)$' | grep -v grep | head -1)
+    if [ -n "$getty_poll" ]; then
+        echo "GETTY-FAIL: a getty job is polling: $getty_poll"
+    else
+        echo "GETTY-NOPOLL-OK: no getty wait loop running"
     fi
 fi
 

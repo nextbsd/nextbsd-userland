@@ -10,8 +10,8 @@
          -> getty on /dev/console, which the kernel bound to the UART.
             This is CI, and any serial-console server.
     2. Otherwise, if there is a screen (/dev/ttyv0 exists)
-         -> getty on ttyv0, unless a graphical loginwindow job is loaded
-            (see below).
+         -> nothing here: org.nextbsd.getty.screen serves ttyv0 when no
+            WindowServer job is loaded (see below).
     3. Otherwise (headless, no framebuffer)
          -> getty on /dev/console.
 
@@ -31,7 +31,7 @@
         permitted", exited, and KeepAlive respawned it every 10 seconds,
         forever.
 
-    Deciding from the loader's own settings covers both with one job: a
+    Deciding from the loader's own settings covers both with one console job: a
     serial console is only preferred when someone asked for it, and
     otherwise the login goes where a person is looking. Measured on an
     amd64 ThinkPad T460s and an arm64 virt VM: one job, getty on v0, no
@@ -72,23 +72,15 @@
     launchd starts; the DRM kext loaded later only replaces the driver
     ("VT: Replacing driver ... with new drmfb"), not the terminal.
 
-  Graphical loginwindow (nextbsd/nextbsd#540):
-    When io.github.gershwin-desktop.loginwindow (Gershwin's) or
-    org.nextbsd.loginwindow (NextBSD's own, a WindowServer client from
-    nextbsd/apps-loginwindow) is loaded in PID 1, the
-    graphical login owns the screen and there is no text getty on the video
-    console at all, as on OS X 10.9, where the console getty is off in
-    /etc/ttys and launchd starts loginwindow. "Loaded" is the Darwin
-    mechanism: launchctl load -w / unload -w and the overrides database
-    decide whether it is enabled. launchctl loads every LaunchDaemon before any of
-    them starts (load -D all), so the loginwindow job is already loaded when
-    this one runs.
-    The job waits instead of exiting, because KeepAlive would otherwise
-    respawn it every 10 seconds. If loginwindow is unloaded later, the
-    ttyv0 getty comes back within a minute.
-    The serial branches come first and are unchanged, so a serial console
-    (and CI) always gets its getty. Headless machines are unchanged too.
-
+  The screen is org.nextbsd.getty.screen's (nextbsd/nextbsd#1114):
+    On a boot without a serial console and with a screen, this job has
+    no terminal to serve: the login on ttyv0 belongs to
+    org.nextbsd.getty.screen, which launchd starts only while no
+    WindowServer job is loaded (KeepAlive OtherJobEnabled). The decision
+    is launchd's, so nothing here polls for it.
+    This job then blocks in a single sleep: exiting would have KeepAlive
+    start it again every 10 seconds, and which consoles the loader chose
+    can't change until the next boot.
   A serial login on a machine that also has a screen:
     set boot_serial="YES" (or console="comconsole") in /boot/loader.conf.
 
@@ -105,7 +97,7 @@
     <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>cls=3wire.9600; u=$(/usr/libexec/nextbsd/autologin-user 2>/dev/null) &amp;&amp; [ -n "$u" ] &amp;&amp; grep -q '^nextbsd-autologin' /etc/gettytab 2>/dev/null &amp;&amp; { /usr/sbin/createhomedir -u "$u" &gt;/dev/null 2&gt;&amp;1; cls=nextbsd-autologin; }; case "$(kenv -q console)" in *comconsole*) exec /usr/libexec/getty "$cls" console ;; esac; case "$(kenv -q boot_serial)" in [Yy][Ee][Ss]) exec /usr/libexec/getty "$cls" console ;; esac; if test -c /dev/ttyv0; then while /bin/launchctl list io.github.gershwin-desktop.loginwindow &gt;/dev/null 2&gt;&amp;1 || /bin/launchctl list org.nextbsd.loginwindow &gt;/dev/null 2&gt;&amp;1; do sleep 60; done; exec /usr/libexec/getty "$cls" ttyv0; fi; exec /usr/libexec/getty "$cls" console</string>
+        <string>cls=3wire.9600; u=$(/usr/libexec/nextbsd/autologin-user 2>/dev/null) &amp;&amp; [ -n "$u" ] &amp;&amp; grep -q '^nextbsd-autologin' /etc/gettytab 2>/dev/null &amp;&amp; { /usr/sbin/createhomedir -u "$u" &gt;/dev/null 2&gt;&amp;1; cls=nextbsd-autologin; }; case "$(kenv -q console)" in *comconsole*) exec /usr/libexec/getty "$cls" console ;; esac; case "$(kenv -q boot_serial)" in [Yy][Ee][Ss]) exec /usr/libexec/getty "$cls" console ;; esac; test -c /dev/ttyv0 &amp;&amp; exec /bin/sleep 2147483647; exec /usr/libexec/getty "$cls" console</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
