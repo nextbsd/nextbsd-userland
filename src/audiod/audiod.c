@@ -24,14 +24,23 @@
  *              /var/run/audiod.builtin by audiod's first start (later
  *              ones read it, since audiod moves the default). When the
  *              chosen one comes back, audiod goes back to it.
- *   devices    /dev/sndstat, read again every two seconds: kernel devices
- *              (pcmN) and userspace ones (dsp.btN, a Bluetooth headset's
- *              mixer). Our own /dev/dsp is left out.
+ *   devices    /dev/sndstat: kernel devices (pcmN) and userspace ones
+ *              (dsp.btN, a Bluetooth headset's mixer). Our own /dev/dsp is
+ *              left out. It is read again only when something changes,
+ *              never on a timer (nextbsd/nextbsd#1122): IOKit tells audiod
+ *              when a pcm device attaches or detaches (first-match and
+ *              terminated notifications on the kernel registry's "pcm"
+ *              entries, as coreaudiod watches IOAudioEngine), when a
+ *              display is plugged or unplugged (general interest on each
+ *              IOFramebuffer: an HDMI pcm's "connected" follows it), and
+ *              SCDynamicStore tells it when bluetoothd's headsets change.
  *   empty      an output whose dev.pcm.N.connected is 0 (an HDMI port
  *              with no display, Raspberry Pi 5) is neither chosen,
  *              built-in nor a fallback while an output that is connected
  *              exists; it is used again once a display is plugged in.
- *              Units without that sysctl count as connected.
+ *              Units without that sysctl count as connected. A display
+ *              hotplug is a kIOMessageServicePropertyChange on the GPU's
+ *              IOFramebuffer entry, and audiod looks again then.
  *   headsets   bluetoothd runs a mixer per headset and publishes it in
  *              State:/Bluetooth/Device/<addr>/Audio (Node "dsp.btN",
  *              HandsFree); the device's Name names it. With bluetoothd's
@@ -75,6 +84,8 @@
 #include <unistd.h>
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/IOMessage.h>
 #include <SystemConfiguration/SystemConfiguration.h>
 #include <dispatch/dispatch.h>
 #include <notify.h>
@@ -89,7 +100,18 @@ extern char **environ;
 #define	MIXER		"/usr/sbin/virtual_oss"
 #define	MIXER_CMD	"/usr/sbin/virtual_oss_cmd"
 #define	MIXER_CTL	"/dev/dsp.ctl"
-#define	SCAN_SECONDS	2
+/* The kernel registry's class for a newbus sound device (pcmN). */
+#define	PCM_CLASS	"pcm"
+/* The GPU's display entry; connector hotplug arrives as property changes. */
+#define	FB_CLASS	"IOFramebuffer"
+/*
+ * bluetoothd names a headset's mixer in the store before virtual_oss has
+ * added it to /dev/sndstat. When that happens audiod looks again after
+ * HEADSET_RETRY_MS, at most HEADSET_RETRIES times: a short, bounded wait
+ * for one arrival, not a timer that runs while idle.
+ */
+#define	HEADSET_RETRY_MS	250
+#define	HEADSET_RETRIES		20
 #define	RESTART_MIN_MS	500
 #define	RESTART_MAX_MS	30000
 #define	MAX_DEVICES	32
@@ -858,10 +880,188 @@ on_term(void)
 	exit(0);
 }
 
+/* ---- change notifications (nextbsd/nextbsd#1122) ---- */
+
+static IONotificationPortRef	io_port;
+
+/* Take the objects out of a notification's iterator; true if there were any. */
+static bool
+drain(io_iterator_t it)
+{
+	io_object_t o;
+	bool any = false;
+
+	while ((o = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+		IOObjectRelease(o);
+		any = true;
+	}
+	return (any);
+}
+
+/* A pcm device attached or detached. */
+static void
+pcm_changed(void *refcon, io_iterator_t it)
+{
+	if (drain(it))
+		resolve_and_apply((const char *)refcon);
+}
+
+/*
+ * A display came or went on this framebuffer: an HDMI output's
+ * dev.pcm.N.connected follows it.
+ */
+static void
+fb_message(void *refcon, io_service_t svc, uint32_t type, void *arg)
+{
+	io_object_t *note = refcon;
+
+	(void)svc;
+	(void)arg;
+	if (type == kIOMessageServicePropertyChange) {
+		resolve_and_apply("display");
+	} else if (type == kIOMessageServiceIsTerminated) {
+		IOObjectRelease(*note);
+		free(note);
+	}
+}
+
+/* A framebuffer appeared: follow its hotplug. */
+static void
+fb_matched(void *refcon, io_iterator_t it)
+{
+	io_service_t svc;
+
+	(void)refcon;
+	while ((svc = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+		io_object_t *note = calloc(1, sizeof(*note));
+
+		if (note != NULL && IOServiceAddInterestNotification(io_port,
+		    svc, kIOGeneralInterest, fb_message, note, note) !=
+		    KERN_SUCCESS) {
+			free(note);
+		}
+		IOObjectRelease(svc);
+	}
+}
+
+/*
+ * Ask IOKit for pcm arrivals and departures and for display hotplug, on
+ * the main queue with everything else. Each call consumes its matching
+ * dictionary; the arming iterators are ours to drain and release. What is
+ * there already was read by the start-up resolve_and_apply().
+ */
+static void
+watch_devices(void)
+{
+	io_iterator_t it;
+
+	io_port = IONotificationPortCreate(kIOMainPortDefault);
+	if (io_port == NULL) {
+		xlog("IONotificationPortCreate failed; devices that come and "
+		    "go later will not be noticed");
+		return;
+	}
+	IONotificationPortSetDispatchQueue(io_port, dispatch_get_main_queue());
+	if (IOServiceAddMatchingNotification(io_port,
+	    kIOFirstMatchNotification, IOServiceMatching(PCM_CLASS),
+	    pcm_changed, (void *)"device added", &it) == KERN_SUCCESS) {
+		(void)drain(it);
+		IOObjectRelease(it);
+	} else {
+		xlog("no IOKit notification for %s arrivals", PCM_CLASS);
+	}
+	if (IOServiceAddMatchingNotification(io_port,
+	    kIOTerminatedNotification, IOServiceMatching(PCM_CLASS),
+	    pcm_changed, (void *)"device removed", &it) == KERN_SUCCESS) {
+		(void)drain(it);
+		IOObjectRelease(it);
+	} else {
+		xlog("no IOKit notification for %s departures", PCM_CLASS);
+	}
+	if (IOServiceAddMatchingNotification(io_port,
+	    kIOFirstMatchNotification, IOServiceMatching(FB_CLASS),
+	    fb_matched, NULL, &it) == KERN_SUCCESS) {
+		fb_matched(NULL, it);
+		IOObjectRelease(it);
+	}
+}
+
+static int	headset_tries;
+static bool	headset_retry_pending;
+
+/* Does every active headset in the store have its mixer in /dev/sndstat? */
+static bool
+headsets_present(void)
+{
+	int i;
+
+	for (i = 0; i < nheads; i++)
+		if (find_by_ident(heads[i].node) == NULL)
+			return (false);
+	return (true);
+}
+
+/* Look again, briefly, for a headset mixer the store named first. */
+static void
+headset_retry(void)
+{
+	headset_retry_pending = false;
+	resolve_and_apply("headsets");
+	if (headsets_present() || ++headset_tries >= HEADSET_RETRIES)
+		return;
+	headset_retry_pending = true;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+	    (int64_t)HEADSET_RETRY_MS * 1000000), dispatch_get_main_queue(),
+	    ^{ headset_retry(); });
+}
+
+static void
+headsets_changed(SCDynamicStoreRef store, CFArrayRef changed, void *info)
+{
+	(void)store;
+	(void)changed;
+	(void)info;
+	headset_tries = 0;
+	/* A look already scheduled will see this change too. */
+	if (!headset_retry_pending)
+		headset_retry();
+}
+
+/* bluetoothd's headsets and AutoSwitchAudio, by SCDynamicStore notification. */
+static void
+watch_headsets(void)
+{
+	SCDynamicStoreRef store;
+	CFStringRef key[1], pat[1];
+	CFArrayRef keys, pats;
+
+	store = SCDynamicStoreCreate(NULL, CFSTR("audiod-watch"),
+	    headsets_changed, NULL);
+	if (store == NULL) {
+		xlog("no configd session; Bluetooth headsets that come and go "
+		    "later will not be noticed");
+		return;
+	}
+	key[0] = CFSTR("State:/Bluetooth");
+	pat[0] = CFSTR("State:/Bluetooth/Device/.*");
+	keys = CFArrayCreate(NULL, (const void **)key, 1,
+	    &kCFTypeArrayCallBacks);
+	pats = CFArrayCreate(NULL, (const void **)pat, 1,
+	    &kCFTypeArrayCallBacks);
+	if (keys == NULL || pats == NULL ||
+	    !SCDynamicStoreSetNotificationKeys(store, keys, pats) ||
+	    !SCDynamicStoreSetDispatchQueue(store, dispatch_get_main_queue()))
+		xlog("cannot watch State:/Bluetooth");
+	if (keys != NULL)
+		CFRelease(keys);
+	if (pats != NULL)
+		CFRelease(pats);
+}
+
 int
 main(void)
 {
-	dispatch_source_t scan, sig;
+	dispatch_source_t sig;
 	int token;
 
 	signal(SIGTERM, SIG_IGN);
@@ -883,15 +1083,8 @@ main(void)
 			auto_node[0] = '\0';	/* an output was chosen */
 		resolve_and_apply("preferences");
 	});
-	scan = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-	    dispatch_get_main_queue());
-	dispatch_source_set_timer(scan, dispatch_time(DISPATCH_TIME_NOW,
-	    SCAN_SECONDS * NSEC_PER_SEC), SCAN_SECONDS * NSEC_PER_SEC,
-	    NSEC_PER_SEC / 4);
-	dispatch_source_set_event_handler(scan, ^{
-		resolve_and_apply("devices");
-	});
-	dispatch_resume(scan);
+	watch_devices();
+	watch_headsets();
 	sig = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0,
 	    dispatch_get_main_queue());
 	dispatch_source_set_event_handler(sig, ^{ on_term(); });

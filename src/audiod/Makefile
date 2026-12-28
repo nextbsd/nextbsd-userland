@@ -20,6 +20,10 @@ CFLAGS+=	-Wmissing-prototypes -Wpointer-arith
 CFLAGS+=	-O2 -pipe -fblocks
 # <notify.h> includes os/base.h from the libnotify shims, as bluetoothd's.
 CFLAGS+=	-I${.CURDIR}/../Libnotify/freebsd-shims
+# <IOKit/IOKitLib.h> straight from libIOKit's real source header, ahead of the
+# freebsd-shims IOKit stub, which lacks IONotificationPortRef. Same as
+# bluetoothd and wland.
+CFLAGS+=	-I${.CURDIR}/../libIOKit
 
 SYSROOT?=
 .if !empty(SYSROOT)
@@ -34,9 +38,11 @@ LDFLAGS+=	-Wl,-rpath,/usr/lib/system
 #   -lCoreFoundation  reading org.nextbsd.audio.plist
 #   -lSystemConfiguration  bluetoothd's headsets (State:/Bluetooth)
 #   -lnotify          org.nextbsd.audio.prefs in, org.nextbsd.audio.route out
+#   -lIOKit           pcm arrivals and departures, display hotplug
+#                     (nextbsd/nextbsd#1122)
 #   -lsystem_dispatch, -l:libsystem_blocks.so  the main queue (not
 #                     -ldispatch / -lBlocksRuntime, see WLAN's Makefile, #378)
-LDADD+=		-lSystemConfiguration -lCoreFoundation -lnotify
+LDADD+=		-lSystemConfiguration -lCoreFoundation -lnotify -lIOKit
 LDADD+=		-lsystem_dispatch -l:libsystem_blocks.so
 
 BINDIR=		/usr/sbin
