@@ -5855,6 +5855,9 @@ _dispatch_root_queue_poke(dispatch_queue_global_t dq, int n, int floor)
 		}
 	}
 #endif // !DISPATCH_USE_INTERNAL_WORKQUEUE
+#if DISPATCH_USE_INTERNAL_WORKQUEUE && HAVE_DISPATCH_WORKQ_MONITORING
+	_dispatch_workq_monitor_wake(dq);
+#endif
 	return _dispatch_root_queue_poke_slow(dq, n, floor);
 }
 

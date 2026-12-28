@@ -77,6 +77,59 @@ typedef struct dispatch_workq_monitor_s {
 
 #if HAVE_DISPATCH_WORKQ_MONITORING
 static dispatch_workq_monitor_s _dispatch_workq_monitors[DISPATCH_QOS_NBUCKETS];
+
+/*
+ * NextBSD: the monitor runs only while there is work to monitor
+ * (nextbsd/nextbsd#1119).
+ *
+ * Upstream arms a repeating one-second timer the first time a worker
+ * registers and never stops it, so every idle process that has ever used
+ * a global queue woke once a second (syslogd, powerd, ipconfigd,
+ * hostnamed, audiod, WindowServer...). On Darwin the kernel's pthread
+ * workqueue grows the pool and nothing in the process ticks. Here the
+ * timer is one-shot: _dispatch_workq_monitor_pools() re-arms it while a
+ * monitored root queue still has work, and otherwise parks it; the next
+ * push to a monitored root queue (_dispatch_root_queue_poke()) arms it
+ * again. Parking stores the flag and then probes the queues once more, and
+ * a push makes its item visible before it reads the flag (both sequentially
+ * consistent), so a push racing with the park is always seen by one side.
+ */
+static dispatch_source_t _dispatch_workq_monitor_ds;
+static int _dispatch_workq_monitor_parked;
+
+static void
+_dispatch_workq_monitor_arm(void)
+{
+	dispatch_source_set_timer(_dispatch_workq_monitor_ds,
+			dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+			DISPATCH_TIME_FOREVER, NSEC_PER_SEC / 10);
+}
+
+static bool
+_dispatch_workq_monitored_has_work(void)
+{
+	for (dispatch_qos_t i = 0; i < DISPATCH_QOS_NBUCKETS; i++) {
+		dispatch_queue_global_t dq = _dispatch_workq_monitors[i].dq;
+		if (dq && _dispatch_queue_class_probe(dq)) return true;
+	}
+	return false;
+}
+
+void
+_dispatch_workq_monitor_wake(dispatch_queue_global_t dq)
+{
+	if (likely(!os_atomic_load(&_dispatch_workq_monitor_parked, seq_cst))) {
+		return;
+	}
+	for (dispatch_qos_t i = 0; i < DISPATCH_QOS_NBUCKETS; i++) {
+		if (_dispatch_workq_monitors[i].dq != dq) continue;
+		if (os_atomic_cmpxchg(&_dispatch_workq_monitor_parked, 1, 0,
+				seq_cst)) {
+			_dispatch_workq_monitor_arm();
+		}
+		return;
+	}
+}
 #endif
 
 #pragma mark Implementation of the monitoring subsystem.
@@ -392,6 +445,17 @@ _dispatch_workq_monitor_pools(void *context DISPATCH_UNUSED)
 			global_runnable += 1; // account for poke in global estimate
 		}
 	}
+
+	// NextBSD (#1119): run again only while there is work to watch
+	if (_dispatch_workq_monitored_has_work()) {
+		_dispatch_workq_monitor_arm();
+		return;
+	}
+	os_atomic_store(&_dispatch_workq_monitor_parked, 1, seq_cst);
+	if (_dispatch_workq_monitored_has_work() &&
+			os_atomic_cmpxchg(&_dispatch_workq_monitor_parked, 1, 0, seq_cst)) {
+		_dispatch_workq_monitor_arm();
+	}
 }
 #endif // HAVE_DISPATCH_WORKQ_MONITORING
 
@@ -408,11 +472,12 @@ _dispatch_workq_init_once(void *context DISPATCH_UNUSED)
 		mon->target_runnable = target_runnable;
 	}
 
-	// Create monitoring timer that will periodically run on dispatch_mgr_q
+	// Create the monitoring timer that runs on dispatch_mgr_q; one-shot,
+	// re-armed only while there is work (NextBSD, #1119)
 	dispatch_source_t ds = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,
 			0, 0, _dispatch_mgr_q._as_dq);
-	dispatch_source_set_timer(ds, dispatch_time(DISPATCH_TIME_NOW, 0),
-			NSEC_PER_SEC, 0);
+	_dispatch_workq_monitor_ds = ds;
+	_dispatch_workq_monitor_arm();
 	dispatch_source_set_event_handler_f(ds, _dispatch_workq_monitor_pools);
 	dispatch_set_context(ds, ds); // avoid appearing as leaked
 	dispatch_activate(ds);
