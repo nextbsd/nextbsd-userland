@@ -18,6 +18,11 @@
 #                            the EFI partition, make it start next, remove
 #                            versions beyond the number kept; print the name
 #   bootenv-update abort     unmount and remove the unfinished clone
+#   bootenv-update loader [dir]
+#                            copy dir's boot/loader.efi (/ by default) to the
+#                            EFI partition of every disk / lives on, as commit
+#                            does; for upgrades in place (UFS, pkg -r into a
+#                            boot environment made by hand). nextbsd#1060 E93
 #
 # Nothing here asks a question. Every step prints what it does on stderr;
 # stdout carries only the one value begin and commit return.
@@ -111,13 +116,31 @@ do_begin() {
 	be_mountpoint "$TEMP"
 }
 
-# Copy the new version's loader to every EFI partition of the root pool's
-# disks that already carries one (EFI/BOOT/BOOT*.EFI), as the installer
-# put it there. Best effort: the new version also boots with the old loader.
+# The partitions / lives on, without /dev/: the root pool's disks on ZFS,
+# the root file system's partition on UFS (through its label, if mounted by
+# one: /dev/ufs/ROOTFS, /dev/gpt/...).
+root_devices() {
+	rootds=$(root_be)
+	if [ -n "$rootds" ]; then
+		zpool list -vHP "${rootds%%/*}" 2>/dev/null |
+		    awk '$1 ~ /^\/dev\// { sub(/^\/dev\//, "", $1); print $1 }'
+		return
+	fi
+	dev=$(mount -p | awk '$2 == "/" { print $1; exit }')
+	dev="${dev#/dev/}"
+	case "$dev" in
+	*/*) glabel status -s 2>/dev/null | awk -v l="$dev" '$1 == l { print $3; exit }' ;;
+	?*) echo "$dev" ;;
+	esac
+}
+
+# Copy the new version's loader to every EFI partition of the disks / lives
+# on that already carries one (EFI/BOOT/BOOT*.EFI), as the installer put it
+# there. Best effort: the new version also boots with the old loader, but
+# only a current loader has the current boot mode and splash code.
 update_loader() {
-	pool="$1" src="$2"
-	for dev in $(zpool list -vHP "$pool" 2>/dev/null | awk '$1 ~ /^\/dev\// { print $1 }'); do
-		dev="${dev#/dev/}"
+	src="$1"
+	for dev in $(root_devices); do
 		disk=$(echo "$dev" | sed -E 's/(p|s)[0-9]+$//')
 		efi=$(gpart show -p "$disk" 2>/dev/null | awk '$4 == "efi" || $4 == "fat32lba" { print $3; exit }')
 		[ -n "$efi" ] || continue
@@ -192,8 +215,8 @@ do_commit() {
 		n=$((n + 1)); name="$base-$n"
 	done
 	rootds=$(root_be)
-	pool="${rootds%%/*}" running="${rootds##*/}"
-	update_loader "$pool" "$src"
+	running="${rootds##*/}"
+	update_loader "$src"
 	bectl umount "$TEMP" || die "bectl umount $TEMP failed"
 	bectl rename "$TEMP" "$name" || die "bectl rename $TEMP $name failed"
 	bectl activate "$name" >/dev/null || die "bectl activate $name failed"
@@ -207,5 +230,8 @@ check)	do_check ;;
 begin)	do_begin ;;
 commit)	do_commit ;;
 abort)	do_abort ;;
-*)	echo "usage: bootenv-update check | begin | commit | abort" >&2; exit 64 ;;
+loader)	src="${2:-/}"
+	[ -f "$src/boot/loader.efi" ] || die "$src/boot/loader.efi: no loader there"
+	update_loader "${src%/}" ;;
+*)	echo "usage: bootenv-update check | begin | commit | abort | loader [dir]" >&2; exit 64 ;;
 esac
