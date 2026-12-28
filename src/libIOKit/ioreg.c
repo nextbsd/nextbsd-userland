@@ -125,6 +125,15 @@ print_cf_value(CFTypeRef v)
 	} else if (id == CFBooleanGetTypeID()) {
 		(void)printf("%s", CFBooleanGetValue((CFBooleanRef)v)
 		    ? "Yes" : "No");
+	} else if (id == CFDataGetTypeID()) {
+		/* macOS ioreg: <hex bytes>, e.g. IODisplayEDID. */
+		const UInt8 *p = CFDataGetBytePtr((CFDataRef)v);
+		CFIndex i, n = CFDataGetLength((CFDataRef)v);
+
+		(void)printf("<");
+		for (i = 0; i < n; i++)
+			(void)printf("%02x", p[i]);
+		(void)printf(">");
 	} else {
 		(void)printf("(complex)");
 	}
