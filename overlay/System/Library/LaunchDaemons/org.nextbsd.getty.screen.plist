@@ -3,20 +3,28 @@
 <!--
   org.nextbsd.getty.screen.plist
 
-  The login prompt on the screen (ttyv0) whenever no graphical login
-  window owns it (nextbsd/nextbsd#838, #1114).
+  The login prompt on the screen (ttyv0) whenever no WindowServer owns it
+  (nextbsd/nextbsd#838, #1114).
 
   When launchd runs it:
-    Only while no org.nextbsd.loginwindow job is loaded, through
+    Only while no org.nextbsd.WindowServer job is loaded, through
     KeepAlive OtherJobEnabled. That is launchd's own job dependency, the
-    Darwin way: when loginwindow is loaded (launchctl load -w, or at boot)
-    this job is never started, and when loginwindow is unloaded launchd
-    starts it at once. launchctl loads every LaunchDaemon before any of
-    them is dispatched (launchd's bulk import), so at boot the loginwindow
-    job is already known when this one is considered. Nothing polls.
-    There is no RunAtLoad: the KeepAlive condition alone decides.
-    A getty already running here when loginwindow is loaded keeps its
-    session; launchd only stops restarting it.
+    Darwin way: while WindowServer is loaded (at boot, or launchctl
+    load -w) this job is never started, and when WindowServer is unloaded
+    launchd starts it once WindowServer has exited. launchctl loads every
+    LaunchDaemon before any of them is dispatched (launchd's bulk import),
+    so at boot the WindowServer job is already known when this one is
+    considered. Nothing polls. There is no RunAtLoad: the KeepAlive
+    condition alone decides. A getty already running here when
+    WindowServer is loaded keeps its session; launchd only stops
+    restarting it.
+
+    It keys on WindowServer, not loginwindow, because getty revoke()s
+    ttyv0: a getty started while WindowServer holds the VT kills
+    WindowServer's descriptor for it, so WindowServer can't give the VT
+    back (KD_TEXT, VT_AUTO) when it exits, and no WindowServer can start
+    again until the next boot. As on a Mac, a screen with WindowServer on
+    it and no loginwindow shows WindowServer, not a text login.
 
   What it runs:
     - No serial console (the usual laptop, desktop or VM): getty on ttyv0
@@ -52,7 +60,7 @@
     <dict>
         <key>OtherJobEnabled</key>
         <dict>
-            <key>org.nextbsd.loginwindow</key>
+            <key>org.nextbsd.WindowServer</key>
             <false/>
         </dict>
     </dict>

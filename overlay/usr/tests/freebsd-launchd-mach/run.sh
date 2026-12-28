@@ -878,7 +878,7 @@ fi
 # login job, and that the terminal the rule picks is owned by getty, or by a
 # login or shell if someone is already signed in there.
 # org.nextbsd.getty.screen is the one other job allowed (nextbsd/nextbsd#838,
-# #1114): launchd starts it only while no org.nextbsd.loginwindow job is
+# #1114): launchd starts it only while no org.nextbsd.WindowServer job is
 # loaded (KeepAlive OtherJobEnabled), and it serves ttyv0 -- the login itself
 # on a boot without a serial console, a plain prompt beside a serial login.
 # Any third org.nextbsd.getty* job fails. Neither job may poll: no getty
@@ -910,7 +910,7 @@ else
     fi
     # The screen's own prompt, where the rule above sent the login elsewhere.
     if [ "$getty_want" = console ] && [ -c /dev/ttyv0 ] && [ "$getty_tty" != ttyv0 ] &&
-        ! launchctl list org.nextbsd.loginwindow >/dev/null 2>&1; then
+        ! launchctl list org.nextbsd.WindowServer >/dev/null 2>&1; then
         screen_owner=$(ps -A -o tty= -o command= 2>/dev/null | awk '$1 == "ttyv0" || $1 == "v0" { $1 = ""; sub(/^ /, ""); print; exit }')
         if [ -n "$screen_owner" ]; then
             echo "GETTY-SCREEN-OK: login on $getty_tty, and the screen (ttyv0) served by: $screen_owner"
