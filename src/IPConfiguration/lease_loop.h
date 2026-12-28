@@ -10,8 +10,9 @@
  *                            sleep until lease expiry, then unpublish
  *                            and exit (caller may restart from INIT)
  *
- * Runs on that interface's DHCP worker thread — sleeps in 1s ticks so
- * SIGTERM, or a link-down on this interface, shortens the wait.
+ * Runs on that interface's DHCP worker thread. Each wait is one sleep
+ * until the next timer (ipcfg_wait.h); SIGTERM, or a link-down on this
+ * interface, wakes it early.
  */
 #ifndef _IPCFG_LEASE_LOOP_H_
 #define _IPCFG_LEASE_LOOP_H_

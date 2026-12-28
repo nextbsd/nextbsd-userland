@@ -2,13 +2,12 @@
  * mach_service.c — ipconfigd's Mach service thread.
  *
  * Owns the receive right for com.apple.IPConfiguration. Runs a raw
- * mach_msg(MACH_RCV_MSG | MACH_RCV_TIMEOUT, 500ms) loop and hands
- * each message to ipconfig_server() (the MIG demux for
- * ipconfig.defs). Same shape as configd_serve() / hwregd's
- * mach_service_thread().
+ * blocking mach_msg(MACH_RCV_MSG) loop and hands each message to
+ * ipconfig_server() (the MIG demux for ipconfig.defs). Same shape as
+ * configd_serve() / hwregd's mach_service_thread().
  *
- * 500ms receive timeout: keeps the loop awake to notice got_term
- * for a clean shutdown.
+ * There is no receive timeout: the thread sleeps until a request
+ * arrives, and the daemon's exit ends it (nextbsd/nextbsd#1121).
  */
 #include "mach_service.h"
 #include "dhcp_discover.h"		/* got_term */
@@ -79,11 +78,17 @@ mach_service_thread(void *arg)
 		 * them with MIG_TRAILER_ERROR if it is missing. Same
 		 * receive options launchd's and syslogd's servers use.
 		 */
-		mr = mach_msg(&req.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT |
+		/*
+		 * No receive timeout: the thread sleeps until a request
+		 * arrives (nextbsd/nextbsd#1121). It used to wake twice a
+		 * second to look at got_term; the daemon exits by returning
+		 * from main(), which ends this thread with it.
+		 */
+		mr = mach_msg(&req.hdr, MACH_RCV_MSG |
 		    MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
 		    MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT),
-		    0, sizeof(req), sp, 500, MACH_PORT_NULL);
-		if (mr == MACH_RCV_TIMED_OUT)
+		    0, sizeof(req), sp, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+		if (mr == MACH_RCV_INTERRUPTED)
 			continue;
 		if (mr != MACH_MSG_SUCCESS) {
 			xlog("receive failed: 0x%x — service off",
@@ -142,13 +147,4 @@ mach_service_start(void)
 	}
 	worker_running = 1;
 	return (0);
-}
-
-void
-mach_service_join(void)
-{
-	if (!worker_running)
-		return;
-	(void)pthread_join(worker, NULL);
-	worker_running = 0;
 }

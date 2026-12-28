@@ -27,10 +27,11 @@ void dhcpv6_socket_release(struct dhcpv6_sock **sock);
 int dhcpv6_socket_transmit(struct dhcpv6_sock *sock, const void *pkt, int len);
 
 /*
- * The next packet for this interface: copies up to `size` bytes into
- * `buf` and returns its length, or 0 if none arrived within `timeout_ms`.
+ * The next queued packet for this interface: copies up to `size` bytes
+ * into `buf` and returns its length, or 0 if none is queued. It does not
+ * wait. A packet arriving calls ipcfg_wake(), so a caller waits with
+ * ipcfg_wait_ms() between calls (ipcfg_wait.h).
  */
-int dhcpv6_socket_receive(struct dhcpv6_sock *sock, void *buf, size_t size,
-    unsigned timeout_ms);
+int dhcpv6_socket_receive(struct dhcpv6_sock *sock, void *buf, size_t size);
 
 #endif /* _IPCFG_DHCPV6_SOCKET_H_ */

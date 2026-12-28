@@ -34,6 +34,7 @@
 #include "dns_config.h"
 #include "ipconfig_method.h"
 #include "ipconfigd.h"
+#include "ipcfg_wait.h"
 #include "ra_listen.h"
 #include "ra_router.h"
 #include "sc_link_watch.h"
@@ -597,10 +598,13 @@ v6_id_wait_free(const struct v6_service *self)
 {
 	if (self->service_id[0] == '\0')
 		return;
-	while (!got_term && !self->stop) {
+	for (;;) {
+		uint64_t gen = ipcfg_wake_gen();
 		bool busy = false;
 		int i;
 
+		if (got_term || self->stop)
+			return;
 		pthread_mutex_lock(&g_v6_services_lock);
 		for (i = 0; i < BOUND_MAX_IF; i++) {
 			if (&g_v6_services[i] != self &&
@@ -612,7 +616,8 @@ v6_id_wait_free(const struct v6_service *self)
 		pthread_mutex_unlock(&g_v6_services_lock);
 		if (!busy)
 			return;
-		(void)sleep(1);
+		/* The other service's exit (running = false) wakes this. */
+		ipcfg_wait(gen, 0);
 	}
 }
 
@@ -660,9 +665,10 @@ v6_service_main(void *arg)
 	pthread_mutex_lock(&g_v6_services_lock);
 	s->first_result = true;
 	pthread_mutex_unlock(&g_v6_services_lock);
+	ipcfg_wake();	/* v6_service_wait_first_result() */
 
-	while (!got_term && !s->stop)
-		(void)sleep(1);
+	/* Parked until the link or the method changes; nothing ticks. */
+	(void)ipcfg_sleep_until(0, &s->stop);
 
 	/*
 	 * Stop the router tracker first, so it cannot republish behind the
@@ -726,6 +732,7 @@ v6_service_main(void *arg)
 	if (!restart && !s->v4_result)
 		v6_slot_free_locked(s);
 	pthread_mutex_unlock(&g_v6_services_lock);
+	ipcfg_wake();	/* v6_id_wait_free(), v6_service_wait_first_result() */
 
 	if (restart && !got_term)
 		v6_service_reconfigure(ifname);
@@ -761,6 +768,7 @@ v6_spawn_locked(struct v6_service *s,
 	(void)pthread_attr_destroy(&attr);
 	if (rc != 0) {
 		s->running = false;
+		ipcfg_wake();
 		xlog("%s: pthread_create failed: %s", s->ifname, strerror(rc));
 		return;
 	}
@@ -791,6 +799,7 @@ v6_service_reconfigure(const char *ifname)
 			s->restart = true;
 		}
 		pthread_mutex_unlock(&g_v6_services_lock);
+		ipcfg_wake();
 		return;
 	}
 	if (s != NULL && s->v4_result && !off &&
@@ -839,6 +848,7 @@ v6_service_link_down(const char *ifname)
 		}
 	}
 	pthread_mutex_unlock(&g_v6_services_lock);
+	ipcfg_wake();
 }
 
 bool
@@ -937,11 +947,10 @@ v6_service_get_packet(const char *ifname, void *buf, size_t size, size_t *len)
 void
 v6_service_wait_first_result(const char *ifname, volatile sig_atomic_t *stop)
 {
-	struct timespec ts = { .tv_sec = 0, .tv_nsec = 100 * 1000 * 1000 };
-	int waited_ms;
+	uint64_t deadline = ipcfg_now_ms() + V6_FIRST_RESULT_MAX_MS;
 
-	for (waited_ms = 0; waited_ms < V6_FIRST_RESULT_MAX_MS;
-	    waited_ms += 100) {
+	for (;;) {
+		uint64_t gen = ipcfg_wake_gen();
 		struct v6_service *s;
 		bool pending;
 
@@ -951,8 +960,9 @@ v6_service_wait_first_result(const char *ifname, volatile sig_atomic_t *stop)
 		s = v6_find_locked(ifname);
 		pending = s != NULL && s->running && !s->first_result;
 		pthread_mutex_unlock(&g_v6_services_lock);
-		if (!pending)
+		if (!pending || ipcfg_now_ms() >= deadline)
 			return;
-		(void)nanosleep(&ts, NULL);
+		/* first_result, the service's exit and a stop all wake this. */
+		ipcfg_wait_ms(gen, deadline);
 	}
 }

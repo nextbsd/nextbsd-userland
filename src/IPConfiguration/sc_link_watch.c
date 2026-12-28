@@ -623,29 +623,22 @@ sc_link_watch_start(sc_link_watch_cb cb, sc_addr_conflict_cb conflict_cb,
 	(void)memset(&ctx, 0, sizeof(ctx));
 	name = mkstr("ipconfigd-linkwatch");
 	/*
-	 * Retry the session open: ipconfigd and configd are both RunAtLoad
-	 * with no ordering guarantee, so the first create can race configd's
-	 * bootstrap check-in. Without the retry a lost race would silently
-	 * leave the daemon with no DHCP trigger at all.
+	 * ipconfigd and configd are both RunAtLoad with no ordering, and that
+	 * needs no retry loop (nextbsd/nextbsd#1121): launchd holds
+	 * com.apple.SystemConfiguration.configd from the moment configd's job
+	 * is loaded, before either starts, so the lookup always succeeds and
+	 * the session open waits in configd's port until configd checks in
+	 * and serves it. If it still fails, configd's name is gone, and the
+	 * Darwin answer is the one configd_gone() gives: exit and let launchd
+	 * start us again.
 	 */
-	{
-		int tries;
-
-		store = NULL;
-		for (tries = 0; tries < 60; tries++) {
-			store = SCDynamicStoreCreate(NULL, name, link_changed,
-			    &ctx);
-			if (store != NULL)
-				break;
-			(void)sleep(1);
-		}
-	}
+	store = SCDynamicStoreCreate(NULL, name, link_changed, &ctx);
 	if (name != NULL)
 		CFRelease(name);
 	if (store == NULL) {
-		xlog("IPCFG-LINK-FAIL: SCDynamicStoreCreate: %s",
-		    SCErrorString(SCError()));
-		return (-1);
+		xlog("IPCFG-LINK-FAIL: SCDynamicStoreCreate: %s — exiting so "
+		    "that launchd relaunches us", SCErrorString(SCError()));
+		exit(1);
 	}
 
 	(void)_SCDynamicStoreSetServerDeathCallBack(store, configd_gone);

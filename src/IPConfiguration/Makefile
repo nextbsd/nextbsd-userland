@@ -23,6 +23,7 @@ SRCS+=		sc_link_watch.c
 SRCS+=		ipconfig_prefs.c
 SRCS+=		dns_config.c dns_configuration.c nwi_configuration.c
 SRCS+=		dhcp_duid_iaid.c dhcpv6_socket.c dhcpv6_client.c
+SRCS+=		ipcfg_wait.c
 
 # The dnsinfo server: configd-596.15 dnsinfo/ and libSystemConfiguration/.
 # Apple builds these into configd's IPMonitor plugin; here ipconfigd owns the

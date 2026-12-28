@@ -926,24 +926,25 @@ ipconfig_prefs_start(ipconfig_prefs_cb cb, ipconfig_prefs_cb dns_cb,
 	dispatch_queue_t q;
 	CFStringRef keys_v[2], patterns_v[1];
 	CFArrayRef keys, patterns;
-	int tries;
 
 	g_cb = cb;
 	g_dns_cb = dns_cb;
 	g_loaded_cb = loaded_cb;
 	g_order_cb = order_cb;
 
-	/* ipconfigd and configd are both RunAtLoad, with no ordering. */
-	for (tries = 0; tries < 60; tries++) {
-		g_store = SCDynamicStoreCreate(NULL, CFSTR("ipconfigd-setup"),
-		    setup_changed, NULL);
-		if (g_store != NULL)
-			break;
-		(void)sleep(1);
-	}
+	/*
+	 * ipconfigd and configd are both RunAtLoad, with no ordering. launchd
+	 * holds configd's service name from load time, so the session open
+	 * waits for configd instead of failing, and there is nothing to retry
+	 * (nextbsd/nextbsd#1121; see sc_link_watch_start()). A failure means
+	 * configd's name is gone: exit and let launchd start us again.
+	 */
+	g_store = SCDynamicStoreCreate(NULL, CFSTR("ipconfigd-setup"),
+	    setup_changed, NULL);
 	if (g_store == NULL) {
-		xlog("no configd session; no service can be configured");
-		return (-1);
+		xlog("no configd session (%s) — exiting so that launchd "
+		    "relaunches us", SCErrorString(SCError()));
+		exit(1);
 	}
 
 	keys_v[0] = kSCDynamicStoreDomainSetup;

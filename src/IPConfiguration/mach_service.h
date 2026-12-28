@@ -21,12 +21,9 @@
 /*
  * Start the Mach service thread. The thread bootstrap_check_in's
  * the service port itself (so the main thread doesn't have to
- * juggle the receive right) and runs until got_term is set. Safe
+ * juggle the receive right) and runs until the daemon exits. Safe
  * to call once at daemon startup. Returns 0 on success.
  */
 int	mach_service_start(void);
-
-/* Best-effort: wait for the worker to exit (used at shutdown). */
-void	mach_service_join(void);
 
 #endif /* _IPCFG_MACH_SERVICE_H_ */
