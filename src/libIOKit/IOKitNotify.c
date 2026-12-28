@@ -1196,6 +1196,47 @@ IOServiceAddInterestNotification(IONotificationPortRef port,
 	return (KERN_SUCCESS);
 }
 
+/*
+ * IOServiceAcknowledgeNotification: Darwin's io_service_acknowledge_notification
+ * (IOService::acknowledgeNotification), the answer to an interest message that
+ * waits for one. On NextBSD that is an IOFramebuffer's
+ * kIOMessageServiceIsSuspended (a display was connected or disconnected): it
+ * carries its reference in argument[1], and the framebuffer sends no further
+ * one until a client acknowledges that reference (nextbsd/nextbsd#1066). The
+ * kernel accepts the acknowledgement only from a process holding a general
+ * interest watch on `service`, and only for the outstanding reference.
+ */
+kern_return_t
+IOServiceAcknowledgeNotification(io_service_t service, uint64_t reference)
+{
+	struct ioreg_ack ack;
+	int fd;
+
+	if (service == NULL || service->kind != IOOBJ_KIND_ENTRY)
+		return (KERN_INVALID_ARGUMENT);
+	if ((fd = __io_ioregistry_fd()) < 0)
+		return (kIOReturnNoDevice);
+	memset(&ack, 0, sizeof(ack));
+	ack.id = service->node_id;
+	ack.ref = reference;
+	if (ioctl(fd, IOREGIOCACK, &ack) == 0)
+		return (KERN_SUCCESS);
+	switch (errno) {
+	case ENOENT:
+		return (kIOReturnNotFound);	/* departed */
+	case EPERM:
+		return (kIOReturnNotPermitted);	/* no interest watch on it */
+	case EINVAL:
+		return (kIOReturnBadArgument);	/* not the outstanding ref */
+	case EOPNOTSUPP:
+	case ENOSYS:
+	case ENOTTY:	/* kernel predating IOREGIOCACK */
+		return (kIOReturnUnsupported);
+	default:
+		return (kIOReturnError);
+	}
+}
+
 void
 __io_interest_release(struct __io_interest *rec)
 {

@@ -237,6 +237,25 @@ struct ioreg_interest_reg {
 	uint32_t	notify_port;	/* in: mach_port_name_t (recv right name) */
 };
 
+/*
+ * IOREGIOCACK (#1066): Darwin's IOServiceAcknowledgeNotification. Some
+ * interest messages wait for an answer: an IOFramebuffer's
+ * kIOMessageServiceIsSuspended (a display was connected or disconnected)
+ * carries a reference in argument[1], and the framebuffer sends no further
+ * one until a client acknowledges that reference. `id` is the entry the
+ * message came from and `ref` the reference it carried. The caller must
+ * hold a live IOREG_INTEREST_GENERAL watch on `id` that its own process
+ * registered. Returns 0, ENOENT if `id` is not a live entry, EOPNOTSUPP if
+ * the entry takes no acknowledgements, EPERM if the caller has no watch on
+ * it, EINVAL if `ref` is not the outstanding one, ENOSYS on a kernel built
+ * without COMPAT_MACH. Self-contained / fixed-size for 32- and 64-bit ABI
+ * parity.
+ */
+struct ioreg_ack {
+	uint64_t	id;		/* in: registry id of the entry */
+	uint64_t	ref;		/* in: the message's reference */
+};
+
 #define	IOREGIOCROOT	_IOR('R', 1, uint64_t)		   /* get root node id */
 #define	IOREGIOCCHILDREN _IOWR('R', 2, struct ioreg_children) /* enum children */
 #define	IOREGIOCNODE	_IOWR('R', 3, struct ioreg_node)   /* node by id (in id) */
@@ -245,6 +264,7 @@ struct ioreg_interest_reg {
 #define	IOREGIOCWATCH	_IOW('R', 6, struct ioreg_watch_reg) /* register notify */
 #define	IOREGIOCTESTEVENT _IOW('R', 7, struct ioreg_test_event) /* inject event */
 #define	IOREGIOCINTEREST _IOW('R', 8, struct ioreg_interest_reg) /* interest */
+#define	IOREGIOCACK	_IOW('R', 9, struct ioreg_ack)	   /* acknowledge */
 
 #ifdef _KERNEL
 /*
