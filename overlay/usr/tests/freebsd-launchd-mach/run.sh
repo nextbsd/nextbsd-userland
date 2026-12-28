@@ -879,15 +879,19 @@ fi
 # login or shell if someone is already signed in there.
 # org.nextbsd.getty.screen is the one other job allowed (nextbsd/nextbsd#838,
 # #1114): launchd starts it only while no org.nextbsd.WindowServer job is
-# loaded (KeepAlive OtherJobEnabled), and it serves ttyv0 -- the login itself
-# on a boot without a serial console, a plain prompt beside a serial login.
+# loaded (KeepAlive OtherJobEnabled), and it serves the screen -- the login
+# itself on a boot without a serial console (getty on /dev/console when the
+# screen is the console), a plain prompt on ttyv0 beside a serial login.
 # Any third org.nextbsd.getty* job fails. Neither job may poll: no getty
 # job's shell may still be running a wait loop (the old launchctl-list /
 # sleep 60 loop).
 # NextBSD has one console and no virtual terminals (nextbsd/nextbsd#1076,
-# #1130): the screen's text console is vt(4)'s single window, still named
-# ttyv0 until #1076 renames it, and nothing here looks at ttyv1...N or uses
-# a VT ioctl. While org.nextbsd.WindowServer is loaded the screen is
+# #1130): the screen's text console is vt(4)'s single window. It is
+# /dev/console whenever the screen is the console; its node keeps the name
+# ttyv0 only so the screen can be named when a UART is the console (#838).
+# A getty on /dev/console shows in ps under that node's name (v0), so the
+# checks below look for ttyv0 either way. Nothing here looks at ttyv1...N or
+# uses a VT ioctl. While org.nextbsd.WindowServer is loaded the screen is
 # WindowServer's (getty.screen is held off, and loginwindow's ">console"
 # runs its own one-shot getty on /dev/console), so no screen login is
 # expected then.

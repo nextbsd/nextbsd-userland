@@ -3,8 +3,8 @@
 <!--
   org.nextbsd.getty.screen.plist
 
-  The login prompt on the screen (ttyv0) whenever no WindowServer owns it
-  (nextbsd/nextbsd#838, #1114).
+  The login prompt on the screen whenever no WindowServer owns it
+  (nextbsd/nextbsd#838, #1114, #1076).
 
   When launchd runs it:
     Only while no org.nextbsd.WindowServer job is loaded, through
@@ -17,30 +17,36 @@
     considered. Nothing polls. There is no RunAtLoad: the KeepAlive
     condition alone decides. A getty already running here when
     WindowServer is loaded keeps its session; launchd only stops
-    restarting it.
+    restarting it. As on a Mac, a screen with WindowServer on it and no
+    loginwindow shows WindowServer, not a text login.
 
-    It keys on WindowServer, not loginwindow, because getty revoke()s
-    ttyv0: a getty started while WindowServer holds the VT kills
-    WindowServer's descriptor for it, so WindowServer can't give the VT
-    back (KD_TEXT, VT_AUTO) when it exits, and no WindowServer can start
-    again until the next boot. As on a Mac, a screen with WindowServer on
-    it and no loginwindow shows WindowServer, not a text login.
+  The screen's tty (nextbsd/nextbsd#1076):
+    NextBSD has one console and no virtual terminals, as xnu. The screen's
+    text console is the kernel's one console tty, /dev/console, whenever
+    the screen is the console: kern.console's first active entry is the
+    screen (vt(4)'s single window, ttyv0). Its device node keeps the name
+    ttyv0 only for the case where the screen is NOT the console, so it
+    can still be named: a UART first in kern.console.
 
   What it runs:
-    - No serial console (the usual laptop, desktop or VM): getty on ttyv0
-      with the automatic login class when autologin-user names an account
-      (see org.nextbsd.getty.plist), else the ordinary 3wire.9600 prompt.
-      org.nextbsd.getty has nothing to serve in this case.
+    - No serial console asked for (the usual laptop, desktop or VM): getty
+      on /dev/console with the automatic login class when autologin-user
+      names an account (see org.nextbsd.getty.plist), else the ordinary
+      3wire.9600 prompt. org.nextbsd.getty has nothing to serve in this
+      case. If the screen is not the console anyway (an arm64 loader that
+      published hw.uart.console from ACPI SPCR), the getty goes to the
+      screen's node, ttyv0.
     - A serial console was asked for, or chosen by the EFI loader from the
       firmware's ConOut (boot_serial=YES with boot_multicons): the
       automatic login goes to the UART through org.nextbsd.getty, and the
-      screen gets a plain 3wire.9600 prompt here, so the monitor isn't a
-      black screen with a cursor. Except when kern.console lists ttyv0
-      first: /dev/console is then that screen, org.nextbsd.getty's getty is
-      already on it, and a second getty would fail login_tty() with EPERM.
-    - No screen (no /dev/ttyv0), or the case just above: nothing to serve.
-      It blocks in a single sleep, because exiting would have KeepAlive
-      start it again every 10 seconds.
+      screen gets a plain 3wire.9600 prompt on ttyv0 here, so the monitor
+      isn't a black screen with a cursor (#838). Except when kern.console
+      lists the screen first: /dev/console is then that screen,
+      org.nextbsd.getty's getty is already on it, and a second getty would
+      fail login_tty() with EPERM.
+    - No screen (no ttyv0), or the case just above: nothing to serve. It
+      blocks in a single sleep, because exiting would have KeepAlive start
+      it again every 10 seconds.
 
   The legacy io.github.gershwin-desktop.loginwindow label is no longer
   consulted: launchd ORs KeepAlive conditions, so two labels can't both be
@@ -54,7 +60,7 @@
     <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>serial=no; case "$(kenv -q console)" in *comconsole*) serial=yes ;; esac; case "$(kenv -q boot_serial)" in [Yy][Ee][Ss]) serial=yes ;; esac; test -c /dev/ttyv0 || exec /bin/sleep 2147483647; if [ $serial = yes ]; then case "$(sysctl -n kern.console 2&gt;/dev/null)" in ttyv0,*) exec /bin/sleep 2147483647 ;; esac; exec /usr/libexec/getty 3wire.9600 ttyv0; fi; cls=3wire.9600; u=$(/usr/libexec/nextbsd/autologin-user 2&gt;/dev/null) &amp;&amp; [ -n "$u" ] &amp;&amp; grep -q '^nextbsd-autologin' /etc/gettytab 2&gt;/dev/null &amp;&amp; { /usr/sbin/createhomedir -u "$u" &gt;/dev/null 2&gt;&amp;1; cls=nextbsd-autologin; }; exec /usr/libexec/getty "$cls" ttyv0</string>
+        <string>serial=no; case "$(kenv -q console)" in *comconsole*) serial=yes ;; esac; case "$(kenv -q boot_serial)" in [Yy][Ee][Ss]) serial=yes ;; esac; test -c /dev/ttyv0 || exec /bin/sleep 2147483647; first=$(sysctl -n kern.console 2&gt;/dev/null | cut -d/ -f1 | cut -d, -f1); if [ $serial = yes ]; then [ "$first" = ttyv0 ] &amp;&amp; exec /bin/sleep 2147483647; exec /usr/libexec/getty 3wire.9600 ttyv0; fi; tty=ttyv0; [ "$first" = ttyv0 ] &amp;&amp; tty=console; cls=3wire.9600; u=$(/usr/libexec/nextbsd/autologin-user 2&gt;/dev/null) &amp;&amp; [ -n "$u" ] &amp;&amp; grep -q '^nextbsd-autologin' /etc/gettytab 2&gt;/dev/null &amp;&amp; { /usr/sbin/createhomedir -u "$u" &gt;/dev/null 2&gt;&amp;1; cls=nextbsd-autologin; }; exec /usr/libexec/getty "$cls" "$tty"</string>
     </array>
     <key>KeepAlive</key>
     <dict>
