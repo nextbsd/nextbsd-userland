@@ -39,12 +39,10 @@
 #include "bound_state.h"	/* BOUND_MAX_IF */
 #include "dhcp_duid_iaid.h"
 #include "dhcpv6_socket.h"
+#include "ipcfg_wait.h"
 #include "sc_link_watch.h"
 
 extern volatile sig_atomic_t got_term;
-
-/* How often a wait looks at the stop flag. */
-#define	DHCPV6_WAIT_SLICE_MS	500
 
 /* Apple's dhcp.h. */
 #define	DHCP_INFINITE_LEASE	((uint32_t)0xffffffff)
@@ -729,34 +727,33 @@ static int
 wait_for_message(struct dhcpv6_client *client, double wait_s, int msg_type,
     uint8_t *pkt, size_t size)
 {
-	double deadline = current_time() + wait_s;
+	uint64_t deadline = ipcfg_now_ms() + (uint64_t)(wait_s * 1000) + 1;
 
 	if (client->sock == NULL)
 		client->sock = dhcpv6_socket_create(client->ifname,
 		    client->ifindex);
 	for (;;) {
+		uint64_t gen = ipcfg_wake_gen();
 		DHCPv6OptionErrorString err;
 		DHCPv6OptionListRef options;
-		double left;
-		unsigned ms;
 		bool matches;
 		int len;
 
 		if (client_interrupted(client))
 			return (-1);
-		left = deadline - current_time();
-		if (left <= 0)
-			return (0);
-		ms = (unsigned)(left * 1000) + 1;
-		if (ms > DHCPV6_WAIT_SLICE_MS)
-			ms = DHCPV6_WAIT_SLICE_MS;
-		if (client->sock == NULL) {
-			struct timespec ts = { 0, (long)ms * 1000000L };
-
-			(void)nanosleep(&ts, NULL);
+		len = client->sock == NULL ? 0 :
+		    dhcpv6_socket_receive(client->sock, pkt, size);
+		if (len == 0) {
+			if (ipcfg_now_ms() >= deadline)
+				return (0);
+			/*
+			 * One sleep until the retransmit deadline. A packet
+			 * for this interface, a stop, a restart or a duplicate
+			 * address wakes it (nextbsd/nextbsd#1121).
+			 */
+			ipcfg_wait_ms(gen, deadline);
 			continue;
 		}
-		len = dhcpv6_socket_receive(client->sock, pkt, size, ms);
 		if (len < DHCPV6_PACKET_HEADER_LENGTH)
 			continue;
 		options = DHCPv6OptionListCreateWithPacket(
@@ -782,21 +779,26 @@ client_release_socket(struct dhcpv6_client *client)
 	dhcpv6_socket_release(&client->sock);
 }
 
-/* Wait out `wait_s` (forever if negative). False if interrupted. */
+/*
+ * Wait out `wait_s` (forever if negative). False if interrupted. One sleep
+ * until the deadline: stop, restart and a duplicate address wake it.
+ */
 static bool
 client_idle(struct dhcpv6_client *client, double wait_s)
 {
-	double deadline = current_time() + wait_s;
+	uint64_t deadline = wait_s < 0 ? 0 :
+	    ipcfg_now_ms() + (uint64_t)(wait_s * 1000) + 1;
 
 	client_release_socket(client);
-	while (!client_interrupted(client)) {
-		struct timespec ts = { 0, 200 * 1000000L };
+	for (;;) {
+		uint64_t gen = ipcfg_wake_gen();
 
-		if (wait_s >= 0 && current_time() >= deadline)
+		if (client_interrupted(client))
+			return (false);
+		if (deadline != 0 && ipcfg_now_ms() >= deadline)
 			return (true);
-		(void)nanosleep(&ts, NULL);
+		ipcfg_wait_ms(gen, deadline);
 	}
-	return (false);
 }
 
 /* Is a Reply's server identifier present and valid? */
@@ -1484,6 +1486,7 @@ dhcpv6_client_restart(struct dhcpv6_client *client, const struct ra_info *ra)
 	client_set_onlink(client, ra);
 	(void)pthread_mutex_unlock(&client->lock);
 	client->restart = 1;
+	ipcfg_wake();
 }
 
 void
@@ -1495,6 +1498,7 @@ dhcpv6_client_stop(struct dhcpv6_client **client_p, dhcpv6_stop_t how)
 		return;
 	*client_p = NULL;
 	client->stop = 1;
+	ipcfg_wake();
 	(void)pthread_join(client->tid, NULL);
 
 	/* The thread has gone; this one owns the client's state now. */
@@ -1571,8 +1575,10 @@ dhcpv6_client_on_duplicated(struct dhcpv6_client *client,
 	ours = !IN6_IS_ADDR_UNSPECIFIED(&client->our_ip) &&
 	    IN6_ARE_ADDR_EQUAL(&client->our_ip, addr);
 	(void)pthread_mutex_unlock(&client->lock);
-	if (ours)
+	if (ours) {
 		client->duplicated = 1;
+		ipcfg_wake();
+	}
 	return (ours);
 }
 

@@ -150,6 +150,7 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <sys/event.h>
 
 #include <net/if.h>
 #include <net/if_dl.h>
@@ -180,6 +181,7 @@
 #include "ipconfig_method.h"
 #include "ipconfig_prefs.h"
 #include "ipconfigd.h"
+#include "ipcfg_wait.h"
 #include "lease_loop.h"
 #include "linklocal.h"
 #include "mach_service.h"
@@ -299,6 +301,49 @@ static void
 on_signal(int sig)
 {
 	got_term = sig;
+}
+
+/*
+ * Block until a terminating signal has arrived. EVFILT_SIGNAL records the
+ * delivery even with on_signal installed, so the handler still sets
+ * got_term and interrupts a worker's BPF read with EINTR. If the kqueue
+ * cannot be had, fall back to sigsuspend(), which also sleeps until a
+ * signal and never ticks.
+ */
+static void
+wait_for_term(void)
+{
+	static const int sigs[] = { SIGTERM, SIGINT, SIGHUP };
+	struct kevent kev[3], ev;
+	int kq;
+	size_t i;
+
+	kq = kqueue();
+	if (kq >= 0) {
+		for (i = 0; i < 3; i++)
+			EV_SET(&kev[i], sigs[i], EVFILT_SIGNAL, EV_ADD, 0, 0,
+			    NULL);
+		if (kevent(kq, kev, 3, NULL, 0, NULL) < 0) {
+			(void)close(kq);
+			kq = -1;
+		}
+	}
+	while (!got_term) {
+		if (kq >= 0) {
+			if (kevent(kq, NULL, 0, &ev, 1, NULL) < 0 &&
+			    errno != EINTR) {
+				(void)close(kq);
+				kq = -1;
+			}
+		} else {
+			sigset_t none;
+
+			(void)sigemptyset(&none);
+			(void)sigsuspend(&none);
+		}
+	}
+	if (kq >= 0)
+		(void)close(kq);
 }
 
 /*
@@ -691,9 +736,7 @@ service_run_bound(const char *ifname, struct dhcp_lease *lease,
 		if (method == ipconfig_method_failover_e &&
 		    lease->lease_time != 0)
 			expires = monotonic_secs() + lease->lease_time;
-		while (!got_term && !(stop != NULL && *stop) &&
-		    (expires == 0 || monotonic_secs() < expires))
-			(void)sleep(1);
+		(void)ipcfg_sleep_until(expires, stop);
 	}
 
 	/*
@@ -950,8 +993,12 @@ dhcp_run_on_interface(const char *ifname, uint32_t lease_cap_secs,
 		}
 		xlog("%s: no lease — running INIT again in %lds", ifname,
 		    (long)(until - monotonic_secs()));
-		while (monotonic_secs() < until && !got_term &&
-		    !(stop != NULL && *stop)) {
+		for (;;) {
+			uint64_t gen = ipcfg_wake_gen();
+			time_t now, wake_at;
+
+			if (got_term || (stop != NULL && *stop))
+				break;
 			/*
 			 * dhcp.c's renew case on an unbound service: INIT now.
 			 * A link-up sets the same flag (on_link_event, #628),
@@ -963,8 +1010,24 @@ dhcp_run_on_interface(const char *ifname, uint32_t lease_cap_secs,
 				    ifname);
 				break;
 			}
+			if (monotonic_secs() >= until)
+				break;
 			fallback_step(&f);
-			(void)sleep(1);
+			/*
+			 * Sleep until INIT is due, or until the fallback has a
+			 * probe due (linklocal.c's back-off). A conflict on the
+			 * fallback address, a stop and a renew all wake it.
+			 */
+			now = monotonic_secs();
+			wake_at = until;
+			if (f.no_server && !f.installed) {
+				time_t probe_at = f.probe.retry_at > now ?
+				    f.probe.retry_at : now + 1;
+
+				if (probe_at < wake_at)
+					wake_at = probe_at;
+			}
+			ipcfg_wait(gen, wake_at);
 		}
 		if (got_term || (stop != NULL && *stop))
 			break;
@@ -1015,15 +1078,11 @@ manual_run_on_interface(const char *ifname,
 	    ipconfig_method_manual_e);
 }
 
-/* Sleep up to `secs`, a second at a time. False if stopped meanwhile. */
+/* Sleep up to `secs`. False if stopped meanwhile. */
 static bool
 service_wait(unsigned secs, volatile sig_atomic_t *stop)
 {
-	unsigned i;
-
-	for (i = 0; i < secs && !got_term && !(stop != NULL && *stop); i++)
-		(void)sleep(1);
-	return (!got_term && !(stop != NULL && *stop));
+	return (ipcfg_sleep_until(monotonic_secs() + (time_t)secs, stop));
 }
 
 /*
@@ -1201,8 +1260,7 @@ failover_run_on_interface(const char *ifname,
 		return;
 
 	xlog("%s: Failover address timer fired", ifname);
-	while (service_wait(1, stop))
-		;
+	(void)ipcfg_sleep_until(0, stop);
 }
 
 /*
@@ -1237,7 +1295,7 @@ linklocal_run_on_interface(const char *ifname, volatile sig_atomic_t *stop)
 			v6_service_v4_result(ifname);
 		}
 		if (lp.retry_at > monotonic_secs())
-			(void)sleep(1);
+			(void)ipcfg_sleep_until(lp.retry_at, stop);
 	}
 	if (got_term || (stop != NULL && *stop))
 		return;
@@ -1290,10 +1348,13 @@ service_id_wait_free(const struct dhcp_worker *self)
 {
 	if (self->service_id[0] == '\0')
 		return;
-	while (!got_term && !self->stop) {
+	for (;;) {
+		uint64_t gen = ipcfg_wake_gen();
 		bool busy = false;
 		int i;
 
+		if (got_term || self->stop)
+			return;
 		pthread_mutex_lock(&g_workers_lock);
 		for (i = 0; i < BOUND_MAX_IF; i++) {
 			if (&g_workers[i] != self && g_workers[i].active &&
@@ -1304,7 +1365,8 @@ service_id_wait_free(const struct dhcp_worker *self)
 		pthread_mutex_unlock(&g_workers_lock);
 		if (!busy)
 			return;
-		(void)sleep(1);
+		/* The other worker's exit (w->active = false) wakes this. */
+		ipcfg_wait(gen, 0);
 	}
 }
 
@@ -1323,7 +1385,7 @@ dhcp_worker_main(void *arg)
 	sc_publish_service_begin(ifname, w->service_id);
 	for (;;) {
 		bool conflict;
-		unsigned wait, i;
+		unsigned wait;
 
 		switch (method.method) {
 		case ipconfig_method_manual_e:
@@ -1366,8 +1428,8 @@ dhcp_worker_main(void *arg)
 		wait = conflict_retry_secs(method.method);
 		xlog("%s: address in use — running %s again in %us", ifname,
 		    ipconfig_method_string(method.method), wait);
-		for (i = 0; i < wait && !got_term && !w->stop; i++)
-			(void)sleep(1);
+		(void)ipcfg_sleep_until(monotonic_secs() + (time_t)wait,
+		    &w->stop);
 		if (got_term || w->stop)
 			break;
 	}
@@ -1378,6 +1440,7 @@ dhcp_worker_main(void *arg)
 	w->active = false;
 	w->stop = 0;
 	w->restart = false;
+	ipcfg_wake();	/* a worker may be waiting for this service ID */
 	w->ifname[0] = '\0';
 	pthread_mutex_unlock(&g_workers_lock);
 
@@ -1425,6 +1488,8 @@ dhcp_worker_stop(const char *ifname)
 		}
 	}
 	pthread_mutex_unlock(&g_workers_lock);
+	if (found)
+		ipcfg_wake();
 	return (found);
 }
 
@@ -1664,6 +1729,7 @@ dhcp_worker_start(const char *ifname, uint32_t lease_cap_secs)
 		w->active = false;
 		w->ifname[0] = '\0';
 		pthread_mutex_unlock(&g_workers_lock);
+		ipcfg_wake();
 		xlog("%s: pthread_create failed: %s", ifname, strerror(rc));
 		return (false);
 	}
@@ -1742,6 +1808,8 @@ service_reconfigure(const char *ifname)
 		break;
 	}
 	pthread_mutex_unlock(&g_workers_lock);
+	if (unwinding)
+		ipcfg_wake();
 
 	if (unwinding) {
 		xlog("%s: ConfigMethod now %s — unwinding the running service",
@@ -2011,6 +2079,8 @@ dhcp_worker_link_up(const char *ifname)
 		kicked = true;
 	}
 	pthread_mutex_unlock(&g_workers_lock);
+	if (kicked)
+		ipcfg_wake();
 	return (kicked);
 }
 
@@ -2163,6 +2233,7 @@ on_link_event(const char *ifname, int active, uint32_t lease_cap_secs)
 			}
 			pthread_mutex_unlock(&g_workers_lock);
 			if (w != NULL) {
+				ipcfg_wake();
 				xlog("link-down(%s) — not bound; unwinding its "
 				    "in-progress worker", ifname);
 				return;
@@ -2283,6 +2354,8 @@ on_link_refresh(const char *ifname)
 			w->renew = 1;
 	}
 	pthread_mutex_unlock(&g_workers_lock);
+	if (dhcp)
+		ipcfg_wake();
 	xlog("%s: configuration refresh requested%s", ifname,
 	    dhcp ? " — renewing or restarting DHCP" : "");
 	v6_service_solicit(ifname);
@@ -2362,6 +2435,7 @@ on_arp_collision(const char *ifname, struct in_addr ip, const uint8_t *hw,
 			w->ll_conflict = 1;
 		}
 		pthread_mutex_unlock(&g_workers_lock);
+		ipcfg_wake();
 		xlog("%s: link-local %s in use by %s — giving it up", ifname, a,
 		    h);
 		return;
@@ -2378,6 +2452,7 @@ on_arp_collision(const char *ifname, struct in_addr ip, const uint8_t *hw,
 		w->conflict = true;
 		w->stop = 1;
 		pthread_mutex_unlock(&g_workers_lock);
+		ipcfg_wake();
 		xlog("%s: %s in use by %s — giving it up", ifname, a, h);
 		return;
 	}
@@ -2409,6 +2484,8 @@ on_arp_collision(const char *ifname, struct in_addr ip, const uint8_t *hw,
 		w = NULL;
 	}
 	pthread_mutex_unlock(&g_workers_lock);
+	if (w != NULL)
+		ipcfg_wake();
 	if (w != NULL)
 		xlog("%s: %s in use by %s — giving it up (%s)", ifname, a, h,
 		    manual ? "Manual: retrying later"
@@ -2513,15 +2590,14 @@ main(int argc, char **argv)
 		    "not be triggered");
 
 	/*
-	 * Hold the daemon alive. DHCP runs on the link-watch's worker
-	 * thread; the main thread just waits for SIGTERM. A bound lease's
-	 * renewal loop also runs on that worker thread.
+	 * Hold the daemon alive. DHCP runs on the per-interface workers; the
+	 * main thread just waits for SIGTERM, SIGINT or SIGHUP on a kqueue
+	 * (EVFILT_SIGNAL sees the signal alongside on_signal), then wakes every
+	 * worker's wait so each one sees got_term (nextbsd/nextbsd#1121).
 	 */
-	while (!got_term) {
-		(void)sleep(60);
-	}
+	wait_for_term();
+	ipcfg_wake();
 
 	xlog("ipconfigd exiting on signal %d", (int)got_term);
-	mach_service_join();
 	return (0);
 }

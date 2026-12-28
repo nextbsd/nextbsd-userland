@@ -3,8 +3,9 @@
  * BOUND/RENEWING/REBINDING state-machine on the daemon's main
  * thread.
  *
- * Sleep is 1s-tick polling on `got_term` so SIGTERM shortens any
- * wait; the longest contiguous block call is sleep(1).
+ * Each wait is one sleep until T1, T2 or expiry (ipcfg_wait.h). SIGTERM,
+ * a link-down (`stop`) or `scutil --renew` (`renew`) wake it early;
+ * nothing ticks in between (nextbsd/nextbsd#1121).
  *
  * iter 5b: lease_cap_secs (from IPCONFIGD_FAST_LEASE in env) caps
  * the effective lease time used to derive T1 / T2. Useful in CI
@@ -20,6 +21,7 @@
 #include "bound_state.h"
 #include "dhcp_discover.h"
 #include "dns_config.h"
+#include "ipcfg_wait.h"
 #include "sc_publish.h"
 
 #include <errno.h>
@@ -46,9 +48,10 @@ xlog(const char *fmt, ...)
 }
 
 /*
- * Sleep for `seconds` in 1-second ticks, returning early if `got_term`
- * (daemon shutdown) or `*stop` (this interface's link went down / it was
- * removed) is asserted. Returns 0 on a full wait, -1 if interrupted.
+ * Sleep for `seconds`, returning early if `got_term` (daemon shutdown) or
+ * `*stop` (this interface's link went down / it was removed) is asserted.
+ * It is one wait until the deadline: whoever sets either flag, or `renew`,
+ * calls ipcfg_wake(). Returns 0 on a full wait, -1 if interrupted.
  *
  * `renew` (may be NULL) asks for a renewal now. When it is set the flag
  * is taken back, `*left` gets the seconds not yet slept and the return is
@@ -64,20 +67,24 @@ static int
 sleep_interruptible(uint32_t seconds, volatile sig_atomic_t *stop,
     volatile sig_atomic_t *renew, uint32_t *left)
 {
-	uint32_t i;
+	time_t deadline = ipcfg_now() + (time_t)seconds;
 
-	for (i = 0; i < seconds; i++) {
+	for (;;) {
+		uint64_t gen = ipcfg_wake_gen();
+		time_t now;
+
 		if (got_term || (stop != NULL && *stop))
 			return (-1);
+		now = ipcfg_now();
 		if (renew != NULL && *renew) {
 			*renew = 0;
-			*left = seconds - i;
+			*left = now < deadline ? (uint32_t)(deadline - now) : 0;
 			return (1);
 		}
-		(void)sleep(1);
+		if (now >= deadline)
+			break;
+		ipcfg_wait(gen, deadline);
 	}
-	if (got_term || (stop != NULL && *stop))
-		return (-1);
 	if (renew != NULL)
 		*renew = 0;
 	return (0);
@@ -159,8 +166,7 @@ lease_loop_run(const char *ifname, struct dhcp_lease *lease,
 
 	if (lease_secs == 0) {
 		xlog("zero lease time — treating as infinite (no renewal)");
-		while (!got_term && !(stop != NULL && *stop))
-			(void)sleep(1);
+		(void)ipcfg_sleep_until(0, stop);
 		return (0);
 	}
 	if (lease_cap_secs > 0)

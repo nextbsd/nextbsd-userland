@@ -2,9 +2,10 @@
  * dhcpv6_socket.c — the DHCPv6 client socket (#424).
  *
  * See dhcpv6_socket.h. Apple's bootp-268.1
- * IPConfiguration.bproj/DHCPv6Socket.c, in the local thread style: its
- * run-loop read callback is a reader thread here, and each client takes
- * packets from a small queue instead of being called back.
+ * IPConfiguration.bproj/DHCPv6Socket.c: its run-loop read callback is a
+ * dispatch read source here, and each client takes packets from a small
+ * queue instead of being called back. A queued packet wakes the client's
+ * wait through ipcfg_wake() (nextbsd/nextbsd#1121); nothing polls.
  */
 #include "dhcpv6_socket.h"
 
@@ -16,7 +17,9 @@
 #include <net/if.h>
 #include <netinet/in.h>
 
+#include <dispatch/dispatch.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -27,6 +30,7 @@
 #include <unistd.h>
 
 #include "DHCPv6.h"
+#include "ipcfg_wait.h"
 
 #define	DHCPV6_SOCK_QUEUE	8
 #define	DHCPV6_SOCK_PKT_MAX	1500
@@ -40,7 +44,6 @@ struct dhcpv6_sock {
 	struct dhcpv6_sock	*next;
 	char			ifname[IFNAMSIZ];
 	unsigned		ifindex;
-	pthread_cond_t		cond;
 	struct queued_pkt	queue[DHCPV6_SOCK_QUEUE];
 	unsigned		head;
 	unsigned		count;
@@ -49,7 +52,8 @@ struct dhcpv6_sock {
 static pthread_mutex_t		g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct dhcpv6_sock	*g_socks;
 static int			g_fd = -1;
-static bool			g_reader_running;
+static dispatch_source_t	g_src;		/* reads g_fd */
+static dispatch_queue_t		g_queue;
 
 static const struct in6_addr	dhcpv6_all_servers_and_relay_agents =
     All_DHCP_Relay_Agents_and_Servers_INIT;
@@ -71,7 +75,6 @@ static int
 open_dhcpv6_socket(void)
 {
 	struct sockaddr_in6 me;
-	struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
 	int opt = 1, sockfd;
 
 	sockfd = socket(AF_INET6, SOCK_DGRAM, 0);
@@ -94,8 +97,8 @@ open_dhcpv6_socket(void)
 		    strerror(errno));
 		goto failed;
 	}
-	/* A 1s wake-up, so the reader notices the last client going. */
-	(void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	/* The read source drains it until EAGAIN. */
+	(void)fcntl(sockfd, F_SETFL, fcntl(sockfd, F_GETFL) | O_NONBLOCK);
 	return (sockfd);
 
 failed:
@@ -125,18 +128,21 @@ demux(int if_index, const uint8_t *pkt, int pkt_len)
 		q->len = pkt_len;
 		(void)memcpy(q->data, pkt, (size_t)pkt_len);
 		s->count++;
-		(void)pthread_cond_signal(&s->cond);
+		ipcfg_wake();
 	}
 }
 
-/* DHCPv6SocketRead(), looped. */
-static void *
-reader_main(void *arg)
+/*
+ * DHCPv6SocketRead(): the read source's handler, on g_queue. Drains
+ * whatever has arrived on `fd` and returns to sleep.
+ */
+static void
+read_ready(void *ctx)
 {
+	int fd = (int)(intptr_t)ctx;
 	uint8_t buf[DHCPV6_SOCK_PKT_MAX];
 	char cmsgbuf[CMSG_SPACE(sizeof(struct in6_pktinfo))];
 
-	(void)arg;
 	for (;;) {
 		struct sockaddr_in6 from;
 		struct iovec iov;
@@ -145,19 +151,6 @@ reader_main(void *arg)
 		struct in6_pktinfo pi;
 		bool have_pi = false;
 		ssize_t n;
-		int fd;
-
-		(void)pthread_mutex_lock(&g_lock);
-		fd = g_fd;
-		if (g_socks == NULL) {
-			if (g_fd >= 0)
-				(void)close(g_fd);
-			g_fd = -1;
-			g_reader_running = false;
-			(void)pthread_mutex_unlock(&g_lock);
-			return (NULL);
-		}
-		(void)pthread_mutex_unlock(&g_lock);
 
 		iov.iov_base = buf;
 		iov.iov_len = sizeof(buf);
@@ -171,12 +164,11 @@ reader_main(void *arg)
 
 		n = recvmsg(fd, &mhdr, 0);
 		if (n < 0) {
-			if (errno != EAGAIN && errno != EWOULDBLOCK &&
-			    errno != EINTR) {
+			if (errno == EINTR)
+				continue;
+			if (errno != EAGAIN && errno != EWOULDBLOCK)
 				xlog("recvmsg failed: %s", strerror(errno));
-				(void)sleep(1);
-			}
-			continue;
+			return;
 		}
 		for (cm = CMSG_FIRSTHDR(&mhdr); cm != NULL;
 		    cm = CMSG_NXTHDR(&mhdr, cm)) {
@@ -192,52 +184,72 @@ reader_main(void *arg)
 			continue;
 		}
 		(void)pthread_mutex_lock(&g_lock);
-		demux((int)pi.ipi6_ifindex, buf, (int)n);
+		/* A socket replaced since this read was queued is not demuxed. */
+		if (g_fd == fd)
+			demux((int)pi.ipi6_ifindex, buf, (int)n);
 		(void)pthread_mutex_unlock(&g_lock);
 	}
 }
 
-/* Open the socket and start the reader if need be. Caller holds g_lock. */
+/* The read source is gone: its socket closes with it. */
+static void
+read_cancelled(void *ctx)
+{
+	(void)close((int)(intptr_t)ctx);
+}
+
+/* Open the socket and start its read source if need be. Caller holds g_lock. */
 static void
 ensure_open_locked(void)
 {
-	pthread_t tid;
-	pthread_attr_t attr;
-	int rc;
+	int fd;
 
 	if (g_fd >= 0)
 		return;
-	g_fd = open_dhcpv6_socket();
-	if (g_fd < 0 || g_reader_running)
+	if (g_queue == NULL)
+		g_queue = dispatch_queue_create(
+		    "org.nextbsd.ipconfigd.dhcpv6-socket", NULL);
+	if (g_queue == NULL)
 		return;
-	(void)pthread_attr_init(&attr);
-	(void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-	rc = pthread_create(&tid, &attr, reader_main, NULL);
-	(void)pthread_attr_destroy(&attr);
-	if (rc != 0) {
-		xlog("pthread_create failed: %s", strerror(rc));
-		(void)close(g_fd);
-		g_fd = -1;
+	fd = open_dhcpv6_socket();
+	if (fd < 0)
+		return;
+	g_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
+	    (uintptr_t)fd, 0, g_queue);
+	if (g_src == NULL) {
+		xlog("dispatch_source_create failed");
+		(void)close(fd);
 		return;
 	}
-	g_reader_running = true;
+	dispatch_set_context(g_src, (void *)(intptr_t)fd);
+	dispatch_source_set_event_handler_f(g_src, read_ready);
+	dispatch_source_set_cancel_handler_f(g_src, read_cancelled);
+	dispatch_resume(g_src);
+	g_fd = fd;
+}
+
+/* The last handle went: cancel the source, which closes the socket. */
+static void
+close_locked(void)
+{
+	if (g_fd < 0)
+		return;
+	dispatch_source_cancel(g_src);
+	dispatch_release(g_src);
+	g_src = NULL;
+	g_fd = -1;
 }
 
 struct dhcpv6_sock *
 dhcpv6_socket_create(const char *ifname, unsigned ifindex)
 {
 	struct dhcpv6_sock *s;
-	pthread_condattr_t ca;
 
 	s = calloc(1, sizeof(*s));
 	if (s == NULL)
 		return (NULL);
 	(void)strlcpy(s->ifname, ifname, sizeof(s->ifname));
 	s->ifindex = ifindex;
-	(void)pthread_condattr_init(&ca);
-	(void)pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-	(void)pthread_cond_init(&s->cond, &ca);
-	(void)pthread_condattr_destroy(&ca);
 
 	(void)pthread_mutex_lock(&g_lock);
 	s->next = g_socks;
@@ -262,8 +274,9 @@ dhcpv6_socket_release(struct dhcpv6_sock **sock)
 			break;
 		}
 	}
+	if (g_socks == NULL)
+		close_locked();
 	(void)pthread_mutex_unlock(&g_lock);
-	(void)pthread_cond_destroy(&s->cond);
 	free(s);
 }
 
@@ -320,26 +333,11 @@ dhcpv6_socket_transmit(struct dhcpv6_sock *sock, const void *pkt, int len)
 }
 
 int
-dhcpv6_socket_receive(struct dhcpv6_sock *sock, void *buf, size_t size,
-    unsigned timeout_ms)
+dhcpv6_socket_receive(struct dhcpv6_sock *sock, void *buf, size_t size)
 {
-	struct timespec deadline;
 	int len = 0;
 
-	(void)clock_gettime(CLOCK_MONOTONIC, &deadline);
-	deadline.tv_sec += timeout_ms / 1000;
-	deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
-	if (deadline.tv_nsec >= 1000000000L) {
-		deadline.tv_nsec -= 1000000000L;
-		deadline.tv_sec++;
-	}
-
 	(void)pthread_mutex_lock(&g_lock);
-	while (sock->count == 0) {
-		if (pthread_cond_timedwait(&sock->cond, &g_lock, &deadline) ==
-		    ETIMEDOUT)
-			break;
-	}
 	if (sock->count > 0) {
 		const struct queued_pkt *q = &sock->queue[sock->head];
 

@@ -27,6 +27,8 @@
 #include <arpa/inet.h>
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -59,6 +61,7 @@ struct ra_router {
 	struct in6_addr		dflt;
 	pthread_t		tid;
 	volatile sig_atomic_t	stop;
+	int			wake[2];	/* ra_router_stop() writes */
 	ra_router_changed_t	changed;
 	ra_router_sample_t	sample;
 	void			*arg;
@@ -201,6 +204,34 @@ select_default(struct ra_router *r, bool refresh)
 	publish(r);
 }
 
+/*
+ * How long poll() may sleep: until the earliest router lifetime runs out,
+ * or for ever (-1) with no router to expire.
+ */
+static int
+next_expiry_ms(const struct ra_router *r, time_t now)
+{
+	time_t first = 0;
+	int i;
+
+	for (i = 0; i < r->nrtr; i++)
+		if (first == 0 || r->rtr[i].expires < first)
+			first = r->rtr[i].expires;
+	if (first == 0)
+		return (-1);
+	if (first <= now)
+		return (0);
+	if (first - now > INT32_MAX / 1000)
+		return (INT32_MAX);
+	return ((int)(first - now) * 1000);
+}
+
+/*
+ * The tracker's thread. It sleeps in poll() until an RA arrives, the
+ * earliest router lifetime runs out, or ra_router_stop() writes to the
+ * wake pipe (SIGTERM interrupts the poll with EINTR). It used to wake
+ * every second on the socket's receive timeout (nextbsd/nextbsd#1121).
+ */
 static void *
 ra_router_main(void *arg)
 {
@@ -214,9 +245,22 @@ ra_router_main(void *arg)
 		    "expire but cannot be refreshed", r->ifname);
 
 	while (!got_term && !r->stop) {
+		struct pollfd pfd[2];
+		nfds_t n = 0;
 		time_t now;
 
+		pfd[n].fd = r->wake[0];
+		pfd[n].events = POLLIN;
+		n++;
 		if (sock >= 0) {
+			pfd[n].fd = sock;
+			pfd[n].events = POLLIN;
+			n++;
+		}
+		rc = poll(pfd, n, next_expiry_ms(r, now_sec()));
+		if (got_term || r->stop)
+			break;
+		if (rc > 0 && sock >= 0 && (pfd[1].revents & POLLIN)) {
 			rc = ra_recv(sock, r->ifindex, &ra);
 			if (rc < 0) {
 				if (got_term)
@@ -227,9 +271,6 @@ ra_router_main(void *arg)
 				sock = -1;
 			}
 		} else {
-			struct timespec ts = { .tv_sec = 1, .tv_nsec = 0 };
-
-			(void)nanosleep(&ts, NULL);
 			rc = 0;
 		}
 
@@ -277,9 +318,16 @@ ra_router_start(const char *ifname, const struct ra_info *ra,
 	r->have_default = true;
 	note_router(r, ra, now_sec());
 
+	if (pipe2(r->wake, O_CLOEXEC | O_NONBLOCK) != 0) {
+		xlog("%s: pipe failed: %s", ifname, strerror(errno));
+		free(r);
+		return (NULL);
+	}
 	rc = pthread_create(&r->tid, NULL, ra_router_main, r);
 	if (rc != 0) {
 		xlog("%s: pthread_create failed: %s", ifname, strerror(rc));
+		(void)close(r->wake[0]);
+		(void)close(r->wake[1]);
 		free(r);
 		return (NULL);
 	}
@@ -301,7 +349,10 @@ ra_router_stop(struct ra_router *r, int remove_route)
 	if (r == NULL)
 		return;
 	r->stop = 1;
+	(void)write(r->wake[1], "", 1);
 	(void)pthread_join(r->tid, NULL);
+	(void)close(r->wake[0]);
+	(void)close(r->wake[1]);
 
 	if (remove_route && r->have_default &&
 	    remove_v6_default_route(&r->dflt, r->ifindex) == 0)
