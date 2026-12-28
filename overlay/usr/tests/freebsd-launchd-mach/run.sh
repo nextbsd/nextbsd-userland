@@ -872,7 +872,7 @@ fi
 # GETTY — the one login job (org.nextbsd.getty). It serves exactly one
 # terminal: /dev/console when the loader was asked for a serial console
 # (console=comconsole or boot_serial=YES, which is how CI boots), otherwise
-# ttyv0 when there is a screen, otherwise /dev/console. /dev/console is the
+# the screen when there is one, otherwise /dev/console. /dev/console is the
 # first entry of kern.console's active list (kern_cons.c: cnadd/cnselect keep
 # the selected console at the head of cn_devlist). Assert there is exactly one
 # login job, and that the terminal the rule picks is owned by getty, or by a
@@ -884,6 +884,13 @@ fi
 # Any third org.nextbsd.getty* job fails. Neither job may poll: no getty
 # job's shell may still be running a wait loop (the old launchctl-list /
 # sleep 60 loop).
+# NextBSD has one console and no virtual terminals (nextbsd/nextbsd#1076,
+# #1130): the screen's text console is vt(4)'s single window, still named
+# ttyv0 until #1076 renames it, and nothing here looks at ttyv1...N or uses
+# a VT ioctl. While org.nextbsd.WindowServer is loaded the screen is
+# WindowServer's (getty.screen is held off, and loginwindow's ">console"
+# runs its own one-shot getty on /dev/console), so no screen login is
+# expected then.
 echo "==> getty: one job, on the terminal the loader settings pick"
 getty_jobs=$(launchctl list 2>/dev/null | awk '$3 ~ /^org\.nextbsd\.getty/ && $3 != "org.nextbsd.getty.screen" { n++ } END { print n + 0 }')
 if [ "$getty_jobs" -ne 1 ] || ! launchctl list 2>/dev/null | awk '$3 == "org.nextbsd.getty" { f = 1 } END { exit !f }'; then
@@ -902,8 +909,11 @@ else
     else
         getty_tty=ttyv0
     fi
-    getty_owner=$(ps -A -o tty= -o command= 2>/dev/null | awk -v t="$getty_tty" '$1 == t { $1 = ""; sub(/^ /, ""); print; exit }')
-    if [ -n "$getty_tty" ] && [ -n "$getty_owner" ]; then
+    getty_owner=$(ps -A -o tty= -o command= 2>/dev/null | awk -v t="$getty_tty" '$1 == t || "tty" $1 == t { $1 = ""; sub(/^ /, ""); print; exit }')
+    if [ "$getty_want" = ttyv0 ] && [ -z "$getty_owner" ] &&
+        launchctl list org.nextbsd.WindowServer >/dev/null 2>&1; then
+        echo "GETTY-OK: one job; the screen belongs to WindowServer (no screen login while it is loaded)"
+    elif [ -n "$getty_tty" ] && [ -n "$getty_owner" ]; then
         echo "GETTY-OK: one job; $getty_want -> $getty_tty served by: $getty_owner"
     else
         echo "GETTY-FAIL: rule picked $getty_want (${getty_tty:-no tty}) but no process owns it"
