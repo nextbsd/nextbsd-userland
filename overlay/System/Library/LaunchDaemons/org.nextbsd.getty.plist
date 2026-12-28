@@ -10,7 +10,8 @@
          -> getty on /dev/console, which the kernel bound to the UART.
             This is CI, and any serial-console server.
     2. Otherwise, if there is a screen (/dev/ttyv0 exists)
-         -> nothing here: org.nextbsd.getty.screen serves ttyv0 when no
+         -> nothing here: org.nextbsd.getty.screen serves the screen (on
+            /dev/console when the screen is the console) when no
             WindowServer job is loaded (see below).
     3. Otherwise (headless, no framebuffer)
          -> getty on /dev/console.
@@ -74,7 +75,7 @@
 
   The screen is org.nextbsd.getty.screen's (nextbsd/nextbsd#1114):
     On a boot without a serial console and with a screen, this job has
-    no terminal to serve: the login on ttyv0 belongs to
+    no terminal to serve: the login on the screen belongs to
     org.nextbsd.getty.screen, which launchd starts only while no
     WindowServer job is loaded (KeepAlive OtherJobEnabled). The decision
     is launchd's, so nothing here polls for it.
