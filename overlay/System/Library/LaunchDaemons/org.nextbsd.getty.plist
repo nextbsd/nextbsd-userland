@@ -48,6 +48,12 @@
     the class in nextbsd-overlays, so an image may have one without the
     other, and the fallback is always the ordinary login prompt.
 
+    The job decides where it serves before it asks the helper. Asking
+    consumes the boot's one automatic login, so a job that then went to sleep
+    because the screen's getty serves the console (org.nextbsd.getty.screen)
+    took the login away from it: Server showed a login prompt on the screen
+    instead of logging admin in.
+
     It happens once per boot. The helper records the boot it logged in
     (kern.boottime, in /var/run/autologin-used) and says nothing for the
     rest of it, so when the shell exits and launchd restarts this job,
@@ -98,7 +104,7 @@
     <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>cls=3wire.9600; u=$(/usr/libexec/nextbsd/autologin-user 2>/dev/null) &amp;&amp; [ -n "$u" ] &amp;&amp; grep -q '^nextbsd-autologin' /etc/gettytab 2>/dev/null &amp;&amp; { /usr/sbin/createhomedir -u "$u" &gt;/dev/null 2&gt;&amp;1; cls=nextbsd-autologin; }; case "$(kenv -q console)" in *comconsole*) exec /usr/libexec/getty "$cls" console ;; esac; case "$(kenv -q boot_serial)" in [Yy][Ee][Ss]) exec /usr/libexec/getty "$cls" console ;; esac; test -c /dev/ttyv0 &amp;&amp; exec /bin/sleep 2147483647; exec /usr/libexec/getty "$cls" console</string>
+        <string>t=; case "$(kenv -q console)" in *comconsole*) t=console ;; esac; case "$(kenv -q boot_serial)" in [Yy][Ee][Ss]) t=console ;; esac; if [ -z "$t" ] &amp;&amp; test -c /dev/ttyv0; then exec /bin/sleep 2147483647; fi; cls=3wire.9600; u=$(/usr/libexec/nextbsd/autologin-user 2>/dev/null) &amp;&amp; [ -n "$u" ] &amp;&amp; grep -q '^nextbsd-autologin' /etc/gettytab 2>/dev/null &amp;&amp; { /usr/sbin/createhomedir -u "$u" &gt;/dev/null 2&gt;&amp;1; cls=nextbsd-autologin; }; exec /usr/libexec/getty "$cls" console</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
