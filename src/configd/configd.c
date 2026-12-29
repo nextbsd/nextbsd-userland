@@ -895,6 +895,9 @@ configd_serve(mach_port_t port_set)
 		    sizeof(req), port_set, 1000, MACH_PORT_NULL);
 		if (mr == MACH_RCV_TIMED_OUT)
 			continue;
+		/* A signal, or the process stop of a system suspend. */
+		if (mr == MACH_RCV_INTERRUPTED)
+			continue;
 		if (mr != MACH_MSG_SUCCESS) {
 			clog("mach_msg receive failed: 0x%x — exiting",
 			    (unsigned)mr);

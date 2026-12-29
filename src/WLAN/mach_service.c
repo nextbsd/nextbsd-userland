@@ -88,6 +88,9 @@ mach_service_thread(void *arg)
 		    0, sizeof(req), sp, 500, MACH_PORT_NULL);
 		if (mr == MACH_RCV_TIMED_OUT)
 			continue;
+		/* A signal, or the process stop of a system suspend. */
+		if (mr == MACH_RCV_INTERRUPTED)
+			continue;
 		if (mr != MACH_MSG_SUCCESS) {
 			xlog("receive failed: 0x%x — service off", (unsigned)mr);
 			break;
