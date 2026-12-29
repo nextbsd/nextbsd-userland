@@ -98,6 +98,7 @@ jobs:
       boot_runner: ubuntu-24.04-arm
       boot_soft: false           # GATING -- see the amd64 note above (#159; the #158 teardown SIGSEGV it was blocked on is fixed).
       boot_gate: full            # post-login hang was getty std.9600 vs pl011 DCD (nextbsd#355), fixed by 3wire.9600 — run the full suite
+      harness_ref: arm64-mttcg   # TRIAL (nextbsd-ci#32, never merge): multi-threaded TCG harness branch
       fbsd_sha: ${{ github.event.client_payload.fbsd_sha || inputs.fbsd_sha }}
     secrets: inherit
 
