@@ -1459,6 +1459,14 @@ run_buildenv "make -C $SRC/serverd DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install
 test -x "$DESTDIR/usr/libexec/serverd" || { echo "FAIL: /usr/libexec/serverd not installed"; exit 1; }
 echo "==> serverd built"
 
+# ---- netbootd ---------------------------------------------------------------
+# org.nextbsd.netbootd: Server.app's Network Boot (proxy DHCP, TFTP, HTTP),
+# turned on by serveradmin netboot. libc only.
+comp "netbootd"
+run_buildenv "make -C $SRC/netbootd DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
+test -x "$DESTDIR/usr/libexec/netbootd" || { echo "FAIL: /usr/libexec/netbootd not installed"; exit 1; }
+echo "==> netbootd built"
+
 # ---- sshd-mdns-register (nextbsd/nextbsd-userland#693) ----------------------
 # Remote Login's Bonjour advertisements, _ssh._tcp and Server.app's
 # _nextbsd-admin._tcp, alive exactly as long as sshd: started by

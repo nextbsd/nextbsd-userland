@@ -29,6 +29,7 @@ static const struct {
 	{ "jailbase",	cmd_jailbase },
 	{ "jail",	cmd_jail },
 	{ "crashdumps",	cmd_crashdumps },
+	{ "netboot",	cmd_netboot },
 	{ "log",	cmd_log },
 	{ "job",	cmd_job },
 	{ NULL,		NULL }
@@ -39,7 +40,7 @@ usage(void)
 {
 	fputs("usage: serveradmin <command> [arguments] [--json] [--progress]\n"
 	    "commands: status pair update users quota directory pool disk\n"
-	    "          jailbase jail crashdumps log job\n"
+	    "          jailbase jail crashdumps netboot log job\n"
 	    "See serveradmin(8).\n", stderr);
 	exit(2);
 }

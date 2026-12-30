@@ -85,6 +85,7 @@ void	cmd_disk(int, char **);
 void	cmd_jailbase(int, char **);
 void	cmd_jail(int, char **);
 void	cmd_crashdumps(int, char **);
+void	cmd_netboot(int, char **);
 void	cmd_log(int, char **);
 void	cmd_job(int, char **);
 

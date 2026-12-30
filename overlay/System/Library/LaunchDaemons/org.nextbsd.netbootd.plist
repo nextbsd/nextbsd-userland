@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- netbootd: starts other computers from NextBSD's live ISO over the network,
+     next to the network's own DHCP server. serveradmin netboot (Server.app's
+     Network Boot) downloads what it serves and turns it on. Shipped
+     disabled. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.nextbsd.netbootd</string>
+    <key>Disabled</key>
+    <true/>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/libexec/netbootd</string>
+        <string>-d</string>
+        <string>/var/netboot</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/var/log/netbootd.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/netbootd.log</string>
+</dict>
+</plist>
