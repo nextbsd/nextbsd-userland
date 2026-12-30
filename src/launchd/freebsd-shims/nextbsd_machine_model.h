@@ -16,7 +16,7 @@
  * Order:
  *   1. smbios.system.product, as macOS announces its hardware model (the
  *      Mac model identifier on Apple hardware, "Latitude 7420" on a PC).
- *      Firmware that has no product fills in "None".
+ *      Firmware that has no product fills in template text ("None").
  *   2. The device tree model (sysctl hw.fdt.model), which ARM boards such
  *      as the Raspberry Pi have instead of SMBIOS, without its " Rev x.y"
  *      tail: the board revision says nothing a browser can use, and the
@@ -31,6 +31,8 @@
 
 #include <stdio.h>
 #include <string.h>
+
+#include "nextbsd_hostname_synth.h"
 
 #ifdef __FreeBSD__
 #include <sys/types.h>
@@ -51,7 +53,7 @@ nbmm_model_from(const char *product, const char *fdt_model,
 		return;
 	}
 	if (product != NULL && product[0] != '\0' &&
-	    strcmp(product, "None") != 0) {
+	    !nbhs_is_placeholder(product)) {
 		(void)snprintf(out, outsz, "%s", product);
 	} else if (fdt_model != NULL && fdt_model[0] != '\0') {
 		(void)snprintf(out, outsz, "%s", fdt_model);

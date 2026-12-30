@@ -95,6 +95,18 @@ freebsd_synthesize_hostname(void)
 	return (CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8));
 }
 
+CFStringRef
+freebsd_copy_model_name(void)
+{
+	char name[NBHS_NAME_MAX + 1];
+
+	nbhs_computer_name(name, sizeof(name));
+	if (name[0] == '\0') {
+		return (NULL);
+	}
+	return (CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8));
+}
+
 #pragma mark -
 #pragma mark ip_plugin.h externs
 

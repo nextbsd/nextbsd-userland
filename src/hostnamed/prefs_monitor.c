@@ -142,6 +142,7 @@ publish_setup_system(SCDynamicStoreRef store, CFStringRef computer,
     CFStringRef host)
 {
 	CFStringRef key;
+	CFStringRef model = NULL;
 	CFMutableDictionaryRef dict;
 	CFNumberRef enc_num;
 	SInt32 enc_val = (SInt32)kCFStringEncodingUTF8;
@@ -151,9 +152,15 @@ publish_setup_system(SCDynamicStoreRef store, CFStringRef computer,
 	key = SCDynamicStoreKeyCreateComputerName(NULL);
 	if (key == NULL)
 		return;
-	if (host == NULL)
+	/* An unnamed machine is shown by its model. No HostName goes with it,
+	 * so the engine still falls through to DHCP and the other tiers. */
+	if (computer == NULL && host == NULL) {
+		model = freebsd_copy_model_name();
+		computer = model;
+	} else if (host == NULL) {
 		host = computer;
-	if (host == NULL) {
+	}
+	if (computer == NULL && host == NULL) {
 		(void)SCDynamicStoreRemoveValue(store, key);
 		CFRelease(key);
 		return;
@@ -169,12 +176,17 @@ publish_setup_system(SCDynamicStoreRef store, CFStringRef computer,
 			CFDictionarySetValue(dict,
 			    kSCPropSystemComputerNameEncoding, enc_num);
 		}
-		CFDictionarySetValue(dict, kSCPropSystemHostName, host);
+		if (host != NULL) {
+			CFDictionarySetValue(dict, kSCPropSystemHostName, host);
+		}
 		if (!SCDynamicStoreSetValue(store, key, dict))
 			xlog("prefs_monitor: SetValue(Setup:/System) failed");
 	}
 	if (enc_num != NULL) CFRelease(enc_num);
 	if (dict != NULL) CFRelease(dict);
+	if (model != NULL) {
+		CFRelease(model);
+	}
 	CFRelease(key);
 }
 
@@ -186,8 +198,8 @@ publish_setup_system(SCDynamicStoreRef store, CFStringRef computer,
  * key POPULATED (with the synthesised name) even though Setup:/System
  * is empty — that's the freebsd-launchd-mach split:
  *
- *   - Setup:/System mirrors SCPrefs ComputerName, so absent = empty
- *     (lets set-hostname.c's decision engine fall through to DHCP /
+ *   - Setup:/System mirrors SCPrefs ComputerName; absent = only the model
+ *     name and no HostName (lets set-hostname.c's decision engine fall through to DHCP /
  *     PTR / mDNS tiers in the test rounds and on real first boots).
  *   - Setup:/Network/HostNames carries a usable .local name regardless,
  *     either the SCPrefs value when set, or the synthesised slug+suffix
@@ -225,8 +237,8 @@ publish_hostnames(SCDynamicStoreRef store, CFStringRef name)
 }
 
 /* Apply the current state. Setup:/System mirrors ComputerName and
- * HostName (unpublished when neither is set, so the engine falls
- * through). Setup:/Network/HostNames carries LocalHostName when set,
+ * HostName (when neither is set, only the model as ComputerName, so the
+ * engine falls through). Setup:/Network/HostNames carries LocalHostName when set,
  * else ComputerName, else the synthesised name, so mDNSResponder has
  * a real .local broadcast name on a fresh machine. */
 static void
@@ -305,7 +317,7 @@ prefs_cb(SCPreferencesRef prefs, SCPreferencesNotification type,
 	read_prefs_names(prefs, &names);
 	if (prefs_system_hostname(&names) == NULL) {
 		xlog("prefs_monitor: SCPrefs ComputerName absent — "
-		    "Setup:/System empty (engine falls through); "
+		    "no HostName published (engine falls through); "
 		    "Setup:/Network/HostNames = %s",
 		    names.local != NULL ? "LocalHostName" : "synthesised");
 	} else
@@ -348,12 +360,12 @@ prefs_monitor_start(dispatch_queue_t queue)
 	read_prefs_names(g_state.prefs, &names);
 	if (prefs_system_hostname(&names) == NULL && names.local == NULL)
 		xlog("prefs_monitor: SCPrefs ComputerName absent at boot — "
-		    "Setup:/System empty (engine falls through); "
+		    "no HostName published (engine falls through); "
 		    "Setup:/Network/HostNames will carry synthesised name "
 		    "(mDNSResponder broadcasts <synth>.local)");
 	else if (prefs_system_hostname(&names) == NULL)
 		xlog("prefs_monitor: SCPrefs ComputerName absent at boot — "
-		    "Setup:/System empty (engine falls through); "
+		    "no HostName published (engine falls through); "
 		    "Setup:/Network/HostNames = LocalHostName");
 	else
 		log_publish("initial publish", &names);

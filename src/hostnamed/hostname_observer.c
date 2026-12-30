@@ -18,7 +18,8 @@
  * surface — see src/mDNSResponder/mDNSPosix/mDNSConfigStore.c
  * mDNSConfigStorePublishResolvedHostName). This observer subscribes to that
  * State: key and, on a resolved-name change, persists it into SCPreferences
- * /System/System ComputerName, commits and applies — the same write the
+ * /System/System ComputerName, when one is already set, commits and
+ * applies - the same write the
  * hostnameprefset CI fixture performs. prefs_monitor's SCPrefs callback then republishes
  * Setup:/System + Setup:/Network/HostNames, and the vendored set-hostname.c
  * decision engine sets the kernel hostname. Convergence:
@@ -45,6 +46,8 @@
 
 #include <SystemConfiguration/SCDynamicStore.h>
 #include <SystemConfiguration/SCPreferences.h>
+#include <SystemConfiguration/SCPreferencesGetSpecificPrivate.h>
+#include <SystemConfiguration/SCPreferencesSetSpecific.h>
 #include <SystemConfiguration/SCSchemaDefinitions.h>
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -58,8 +61,12 @@
 #include <string.h>
 #include <unistd.h>		/* sethostname */
 
+#include "nextbsd_hostname_synth.h"
+
 /* hostnamed.c's logger. */
 extern void	xlog(const char *fmt, ...);
+
+void	hostname_observer_forget_machine_rename(void);
 
 /* Internal state — singleton per process. */
 struct observer_state {
@@ -176,6 +183,52 @@ persist_computer_name(CFStringRef name)
 	return (rc);
 }
 
+/*
+ * Earlier versions saved the conflict rename of the last-resort name as the
+ * ComputerName, which would keep such a machine "NextBSD-2" for good. A name
+ * set in the settings comes with a LocalHostName; that one is left alone.
+ */
+void
+hostname_observer_forget_machine_rename(void)
+{
+	SCPreferencesRef prefs;
+	CFStringRef current, local;
+	char buf[256];
+
+	current = read_prefs_computer_name();
+	if (current == NULL) {
+		return;
+	}
+	if (!CFStringGetCString(current, buf, sizeof(buf),
+	    kCFStringEncodingUTF8) || !nbhs_is_machine_rename(buf)) {
+		CFRelease(current);
+		return;
+	}
+	CFRelease(current);
+
+	prefs = SCPreferencesCreate(NULL,
+	    CFSTR("com.apple.hostnamed.observer.forget"), NULL);
+	if (prefs == NULL) {
+		xlog("hostname_observer: SCPreferencesCreate failed: %s",
+		    SCErrorString(SCError()));
+		return;
+	}
+	local = _SCPreferencesCopyLocalHostName(prefs);
+	if (local != NULL) {
+		CFRelease(local);
+	} else if (!SCPreferencesSetComputerName(prefs, NULL,
+	    kCFStringEncodingUTF8) ||
+	    !SCPreferencesCommitChanges(prefs) ||
+	    !SCPreferencesApplyChanges(prefs)) {
+		xlog("hostname_observer: removing saved name '%s' failed: %s",
+		    buf, SCErrorString(SCError()));
+	} else {
+		xlog("hostname_observer: removed machine-written name '%s'",
+		    buf);
+	}
+	CFRelease(prefs);
+}
+
 /* Core action: read the resolved name from State:, and if it differs from
  * the current SCPrefs ComputerName, persist it. Shared by the initial
  * startup check and the SCDS change callback. */
@@ -200,8 +253,20 @@ reconcile(SCDynamicStoreRef store)
 		CFRelease(resolved);
 		return;
 	}
-	if (current != NULL)
-		CFRelease(current);
+	/*
+	 * With no chosen name, saving the suffixed default would turn it into
+	 * one that no later default could replace. Bonjour suffixes again on
+	 * the next boot if the clash is still there.
+	 */
+	if (current == NULL) {
+		if (rbuf[0] != '\0' &&
+		    sethostname(rbuf, (int)strlen(rbuf)) != 0) {
+			xlog("hostname_observer: sethostname('%s') failed", rbuf);
+		}
+		CFRelease(resolved);
+		return;
+	}
+	CFRelease(current);
 
 	if (persist_computer_name(resolved) == 0) {
 		/*

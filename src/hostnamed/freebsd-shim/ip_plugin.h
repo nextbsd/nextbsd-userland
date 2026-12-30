@@ -47,4 +47,8 @@ Boolean		check_if_service_expensive(CFStringRef serviceID);
  */
 CFStringRef	freebsd_synthesize_hostname(void);
 
+/* The default ComputerName of this machine, NULL when the firmware names no
+ * model. Caller releases. */
+CFStringRef	freebsd_copy_model_name(void);
+
 #endif	/* _FREEBSD_LAUNCHD_MACH_IP_PLUGIN_H_ */

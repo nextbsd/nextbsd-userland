@@ -62,6 +62,7 @@ extern CFStringRef	prefs_monitor_copy_configured_name(void);
  * Watches State:/Network/HostNames for mDNSResponder's Bonjour
  * conflict-rename feedback and persists the resolved name to SCPrefs (#156). */
 extern int	hostname_observer_start(dispatch_queue_t queue);
+extern void	hostname_observer_forget_machine_rename(void);
 
 /* Shared logger used by every component in the daemon. Format-string
  * variadic via vfprintf; stderr → /var/log/hostnamed.stderr via the
@@ -123,7 +124,11 @@ main(int argc, char **argv)
 	 * it seconds later -- in the getty banner, in early syslog records,
 	 * and to anything else sampling the hostname during boot (#66). */
 	{
-		CFStringRef configured = prefs_monitor_copy_configured_name();
+		CFStringRef configured;
+
+		/* Before anything reads the name. */
+		hostname_observer_forget_machine_rename();
+		configured = prefs_monitor_copy_configured_name();
 		CFStringRef synth = (configured == NULL) ?
 		    freebsd_synthesize_hostname() : NULL;
 		CFStringRef boot_name = (configured != NULL) ? configured :
