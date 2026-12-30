@@ -1289,6 +1289,17 @@ else
         fi
     fi
 fi
+if [ -z "$mdns_static_fail" ]; then
+    # Without a Name the computer's name is announced, whatever it is here.
+    sleep 3
+    mdns_write_service
+    sed -i '' '/<key>Name<\/key>/d' "$mdns_svcdir/nbsdtest.plist"
+    sleep 3
+    if [ "$(mdns_browse 4 | grep -c ' Add .*_nbsdtest')" -eq 0 ]; then
+        mdns_static_fail="a service file without Name was not announced"
+    fi
+    rm -f "$mdns_svcdir/nbsdtest.plist"
+fi
 if [ -n "$mdns_static_fail" ]; then
     echo "MDNS-STATIC-FAIL: $mdns_static_fail"
 else

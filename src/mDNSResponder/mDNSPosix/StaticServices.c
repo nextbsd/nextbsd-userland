@@ -42,7 +42,8 @@
  *
  * Each file is an XML property list with a dictionary at the top:
  *
- *     Name    string   instance name (required)
+ *     Name    string   instance name; without it the computer's name,
+ *                      followed when the computer is renamed
  *     Type    string   service type, e.g. _nextbsd-ds._tcp (required)
  *     Port    integer  1..65535 (required)
  *     Domain  string   default "local."
@@ -93,6 +94,8 @@ struct StaticService
     off_t            size;
     mDNSBool         registered;  // an mDNS registration is outstanding
     mDNSBool         stale;       // unlinked from the list; free on MemFree
+    mDNSBool         unnamed;     // the file has no Name
+    domainlabel      computername; // the name it was registered with then
     char             name[MAX_ESCAPED_DOMAIN_LABEL];
     char             type[MAX_ESCAPED_DOMAIN_NAME];
     int              port;
@@ -234,9 +237,9 @@ mDNSlocal StaticService *RegisterFile(const char *file, const struct stat *st)
     }
     name = pl_dict_string(root, "Name");
     type = pl_dict_string(root, "Type");
-    if (name == NULL || name[0] == '\0' || strlen(name) >= MAX_DOMAIN_LABEL)
+    if (name != NULL && (name[0] == '\0' || strlen(name) >= MAX_DOMAIN_LABEL))
     {
-        LogMsg("MDNS-STATIC: %s: Name missing or too long; skipped", file);
+        LogMsg("MDNS-STATIC: %s: Name empty or too long; skipped", file);
         goto fail;
     }
     if (type == NULL || type[0] == '\0')
@@ -296,7 +299,9 @@ mDNSlocal StaticService *RegisterFile(const char *file, const struct stat *st)
         }
     }
 
-    if (!MakeDomainLabelFromLiteralString(&n, name) ||
+    if (name == NULL)
+        n = gM->nicelabel;
+    if ((name != NULL && !MakeDomainLabelFromLiteralString(&n, name)) ||
         !MakeDomainNameFromDNSNameString(&t, typebuf) ||
         !MakeDomainNameFromDNSNameString(&d, dombuf) ||
         (hostbuf[0] != '\0' && !MakeDomainNameFromDNSNameString(&h, hostbuf)))
@@ -312,7 +317,9 @@ mDNSlocal StaticService *RegisterFile(const char *file, const struct stat *st)
     s->ino = st->st_ino;
     s->mtim = st->st_mtim;
     s->size = st->st_size;
-    strlcpy(s->name, name, sizeof(s->name));
+    s->unnamed = (name == NULL);
+    s->computername = n;
+    ConvertDomainLabelToCString_unescaped(&n, s->name);
     strlcpy(s->type, typebuf, sizeof(s->type));
     s->port = (int)port;
 
@@ -499,6 +506,22 @@ mDNSlocal void Rescan(void)
     PruneSkipped();
 }
 
+// The engine renames registrations made through dns_sd.h with no name; ones
+// made here through mDNS_RegisterService() have to be made again.
+mDNSlocal void FollowComputerName(void)
+{
+    StaticService *s;
+    mDNSBool renamed = mDNSfalse;
+
+    for (s = gServices; s != NULL; s = s->next)
+        if (s->unnamed && !SameDomainLabelCS(s->computername.c, gM->nicelabel.c))
+        {
+            s->ino = 0;     // no longer the file as registered
+            renamed = mDNStrue;
+        }
+    if (renamed) Rescan();
+}
+
 // ---- watch --------------------------------------------------------------------
 
 mDNSlocal void DisarmWatch(void)
@@ -598,6 +621,7 @@ mDNSexport void StaticServicesIdle(mDNS *m)
     if (gM == NULL) return;
     if (gKQ != -1)
     {
+        FollowComputerName();
         if (gRescanAt != 0 && time(NULL) >= gRescanAt) Rescan();
         return;
     }

@@ -885,6 +885,19 @@ mDNSConfigStoreInit(void)
 		return (-1);
 	}
 
+	/* mDNSCore seeds nicelabel from gethostname(3), and the callback only
+	 * runs on a change: without this read, a restarted daemon announces
+	 * the host name where the computer name belongs. Before the dispatch
+	 * queue starts, so nothing else touches the labels yet. */
+	{
+		char nice_cstr[MAX_DOMAIN_LABEL + 1];
+
+		if (read_computer_name(g_store, nice_cstr, sizeof(nice_cstr))) {
+			fill_domainlabel(&g_desired_nice, nice_cstr);
+			mDNSStorage.nicelabel = g_desired_nice;
+		}
+	}
+
 	if (!mDNSConfigStoreSubscribe(g_store)) {
 		(void)fprintf(stderr, "mDNSResponder mDNSConfigStore: "
 		    "SCDynamicStoreSetNotificationKeys failed\n");
