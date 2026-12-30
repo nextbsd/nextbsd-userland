@@ -295,10 +295,12 @@ sleep.
 On processors with only frequency levels
 .Pq Va dev.cpu.0.freq
 .Nm
-sets the lowest level while
+follows the load: the highest level when more than three quarters of one
+processor is busy, the lowest once the load has fit there for two seconds.
 .Ql LowPowerMode
-is on and the highest when it goes off, and otherwise leaves the
-frequency alone.
+holds the lowest level and a
+.Ql CPUBoundAssertion
+the highest.
 Machines with neither control are not touched, and
 .Ql LowPowerMode
 is not offered there.

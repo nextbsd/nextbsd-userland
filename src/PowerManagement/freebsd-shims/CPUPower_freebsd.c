@@ -37,18 +37,16 @@
  * finds a control: it makes the same check, for pmset and pmconfigd alike).
  *
  * Processors without HWP (Intel before Skylake through est(4), AMD through
- * hwpstate_amd(4)) have only discrete frequency levels, dev.cpu.0.freq.
- * xnu's XCPM steps them in the kernel; NextBSD's kernel does not, and
- * stepping them from here would be powerd's polling loop. So on those
- * machines this file acts on the explicit settings only: Low Power Mode and
- * reduced speed set the lowest level, and leaving them (or forcing high
- * speed) sets the highest. The source change alone leaves the frequency
- * where the firmware and the kernel put it, with one exception: a board
- * whose firmware starts the CPU at its lowest level and leaves the rest to
- * the operating system (the Raspberry Pi 2, 3 and 4 boot at 600 MHz of
- * 1500, and bcm2835_cpufreq(4) does not step) would otherwise run at that
- * level for good. On AC power it is raised to the highest level once; the
- * Pi firmware still throttles it when it gets hot.
+ * hwpstate_amd(4), arm64 boards through cpufreq_dt(4)) have only discrete
+ * frequency levels, dev.cpu.0.freq. xnu's XCPM steps them in the kernel;
+ * NextBSD's kernel does not, and without a governor such a board stays at
+ * whatever level its boot loader left (the Raspberry Pi at its lowest, the
+ * Pine A64+ in the middle) under any load. So this file follows the load:
+ * the highest level when more than three quarters of one CPU is busy, the
+ * lowest once the load would also fit there for two seconds. Low Power Mode
+ * and reduced speed hold the lowest level, forced high speed the highest.
+ * The current level is read back every time, because a thermal driver may
+ * lower it or refuse to raise it (aw_thermal(4)).
  *
  * With neither control (the CI virtual machines, arm64 boards without a
  * cpufreq driver, desktops whose firmware hides HWP) nothing is offered,
@@ -61,6 +59,7 @@
 #include "PrivateLib_freebsd.h"
 
 #include <sys/types.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <errno.h>
 #include <stdio.h>
@@ -72,6 +71,11 @@
 #define kCPUEPPBalancedAC           50      /* 0x80, Intel's default */
 #define kCPUEPPBalancedBattery      75      /* 0xC0 */
 #define kCPUEPPEfficiency           100
+
+/* The load is in percent of one CPU, summed over all of them. */
+#define kCPULoadRaise               75
+#define kCPUSampleInterval          (250 * NSEC_PER_MSEC)
+#define kCPUQuietSamples            8       /* two seconds */
 
 typedef enum {
     kCPUPolicyBalanced = 0,
@@ -91,9 +95,10 @@ static int          gCPUMaxID;              /* kern.smp.maxid */
 static int          gFreqLowest;            /* MHz, dev.cpu.0.freq_levels */
 static int          gFreqHighest;
 static int          gAppliedEPP = -1;
-static bool         gFreqLowered;
-static bool         gFreqStartedLowest;     /* the firmware left the lowest level */
-static bool         gFreqRaised;
+static dispatch_source_t gLoadTimer;
+static long         gLastTicks[CPUSTATES];
+static int          gQuietSamples;
+static bool         gFreqRefused;
 
 /*
  * The first and last levels of dev.cpu.0.freq_levels ("2601/15000
@@ -163,11 +168,7 @@ cpuPowerProbe(void *context __unused)
         INFO_LOG("CPU power: hardware P-states, energy/performance preference %d\n", value);
     } else if (copyFreqLevels(&gFreqLowest, &gFreqHighest)) {
         gCPUControl = kCPUControlFreqLevels;
-        len = sizeof(value);
-        gFreqStartedLowest = (sysctlbyname("dev.cpu.0.freq", &value, &len, NULL, 0) == 0 &&
-                              value <= gFreqLowest);
-        INFO_LOG("CPU power: frequency levels %d-%d MHz%s\n", gFreqLowest, gFreqHighest,
-                 gFreqStartedLowest ? ", firmware left the lowest" : "");
+        INFO_LOG("CPU power: frequency levels %d-%d MHz\n", gFreqLowest, gFreqHighest);
     }
 }
 
@@ -234,14 +235,107 @@ setEnergyPerformancePreference(int epp)
     }
 }
 
+static int
+currentFrequency(void)
+{
+    int         mhz = 0;
+    size_t      len = sizeof(mhz);
+
+    if (sysctlbyname("dev.cpu.0.freq", &mhz, &len, NULL, 0) != 0) {
+        ERROR_LOG("CPU power: dev.cpu.0.freq: %s\n", strerror(errno));
+        return -1;
+    }
+    return mhz;
+}
+
 static void
 setFrequency(int mhz)
 {
+    if (mhz == currentFrequency())
+        return;
     if (sysctlbyname("dev.cpu.0.freq", NULL, NULL, &mhz, sizeof(mhz)) != 0) {
-        ERROR_LOG("CPU power: dev.cpu.0.freq = %d failed: %s\n", mhz, strerror(errno));
+        /* A hot CPU is refused at every sample: say so once. */
+        if (!gFreqRefused)
+            ERROR_LOG("CPU power: dev.cpu.0.freq = %d failed: %s\n", mhz, strerror(errno));
+        gFreqRefused = true;
         return;
     }
-    INFO_LOG("CPU power: frequency %d MHz\n", mhz);
+    gFreqRefused = false;
+    DEBUG_LOG("CPU power: frequency %d MHz\n", mhz);
+}
+
+/*
+ * The load since the previous call, in percent of one CPU, or -1 when it
+ * cannot be told.
+ */
+static int
+sampleLoad(void)
+{
+    long        ticks[CPUSTATES];
+    long        total = 0, idle;
+    size_t      len = sizeof(ticks);
+    int         state;
+
+    if (sysctlbyname("kern.cp_time", ticks, &len, NULL, 0) != 0) {
+        ERROR_LOG("CPU power: kern.cp_time: %s\n", strerror(errno));
+        return -1;
+    }
+    for (state = 0; state < CPUSTATES; state++)
+        total += ticks[state] - gLastTicks[state];
+    idle = ticks[CP_IDLE] - gLastTicks[CP_IDLE];
+    memcpy(gLastTicks, ticks, sizeof(gLastTicks));
+    if (total <= 0)
+        return -1;
+    return (int)((total - idle) * 100 * (gCPUMaxID + 1) / total);
+}
+
+static void
+followLoad(void *context __unused)
+{
+    int         load = sampleLoad();
+
+    if (load < 0)
+        return;
+    if (load >= kCPULoadRaise) {
+        gQuietSamples = 0;
+        setFrequency(gFreqHighest);
+    } else if (load * gFreqHighest >= kCPULoadRaise * gFreqLowest) {
+        /* would raise it again at the lowest level */
+        gQuietSamples = 0;
+    } else if (++gQuietSamples >= kCPUQuietSamples) {
+        gQuietSamples = 0;
+        setFrequency(gFreqLowest);
+    }
+}
+
+static void
+startFollowingLoad(void)
+{
+    if (gLoadTimer)
+        return;
+    gLoadTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                        _getPMMainQueue());
+    if (!gLoadTimer) {
+        ERROR_LOG("CPU power: no load timer\n");
+        return;
+    }
+    (void)sampleLoad();
+    gQuietSamples = 0;
+    dispatch_source_set_event_handler_f(gLoadTimer, followLoad);
+    dispatch_source_set_timer(gLoadTimer,
+                              dispatch_time(DISPATCH_TIME_NOW, kCPUSampleInterval),
+                              kCPUSampleInterval, kCPUSampleInterval / 4);
+    dispatch_resume(gLoadTimer);
+}
+
+static void
+stopFollowingLoad(void)
+{
+    if (!gLoadTimer)
+        return;
+    dispatch_source_cancel(gLoadTimer);
+    dispatch_release(gLoadTimer);
+    gLoadTimer = NULL;
 }
 
 /*
@@ -274,18 +368,11 @@ cpuPowerActivateSettings(CFDictionaryRef settings)
 
     case kCPUControlFreqLevels:
         policy = cpuPolicyForSettings(settings);
-        if (policy == kCPUPolicyEfficiency) {
-            if (!gFreqLowered) {
-                setFrequency(gFreqLowest);
-                gFreqLowered = true;
-            }
-        } else if (gFreqLowered || policy == kCPUPolicyPerformance) {
-            setFrequency(gFreqHighest);
-            gFreqLowered = false;
-        } else if (gFreqStartedLowest && !gFreqRaised &&
-                   getActivePSType() == kIOPSProvidedByAC) {
-            setFrequency(gFreqHighest);
-            gFreqRaised = true;
+        if (policy == kCPUPolicyBalanced) {
+            startFollowingLoad();
+        } else {
+            stopFollowingLoad();
+            setFrequency(policy == kCPUPolicyEfficiency ? gFreqLowest : gFreqHighest);
         }
         break;
 
