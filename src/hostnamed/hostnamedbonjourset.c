@@ -22,7 +22,8 @@
  *   re-adopts <fixture> and re-probes <fixture>.local — which this fixture
  *   already owns — so mDNSCore renames the daemon's host label to
  *   <fixture>-2 and PosixDaemon.c publishes it to State:/Network/HostNames.
- *   hostnamed's observer then persists <fixture>-2 to SCPrefs ComputerName.
+ *   hostnamed's observer then sets the kernel hostname to <fixture>-2,
+ *   leaving the SCPrefs ComputerName at <fixture>.
  *
  * Foreground — run.sh backgrounds with `&` and kills via the printed pid.
  * Prints "BONJOURSET-READY:" once the register callback fires (the fixture

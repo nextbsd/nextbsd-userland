@@ -60,7 +60,7 @@ extern CFStringRef	prefs_monitor_copy_configured_name(void);
 
 /* hostname_observer entry — extern from src/hostnamed/hostname_observer.c.
  * Watches State:/Network/HostNames for mDNSResponder's Bonjour
- * conflict-rename feedback and persists the resolved name to SCPrefs (#156). */
+ * conflict-rename feedback and has the kernel hostname follow it (#156). */
 extern int	hostname_observer_start(dispatch_queue_t queue);
 
 /* Shared logger used by every component in the daemon. Format-string
@@ -174,7 +174,7 @@ main(int argc, char **argv)
 
 	/* Bonjour conflict-rename feedback (#156): watch State:/Network/HostNames
 	 * for the resolved name mDNSResponder publishes after a .local collision
-	 * and persist it to SCPrefs ComputerName. Non-fatal on failure — the
+	 * and follow it with the kernel hostname. Non-fatal on failure — the
 	 * rest of the daemon still drives the kernel hostname. */
 	if (hostname_observer_start(queue) != 0)
 		xlog("hostname_observer_start failed (Bonjour rename feedback "

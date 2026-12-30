@@ -1600,10 +1600,9 @@ expect {
 # record); the test then sets SCPrefs ComputerName=<fixture>, so the
 # daemon re-probes <fixture>.local, collides, and mDNSCore renames its
 # host label to <fixture>-2. mDNSResponder publishes the resolved name to
-# State:/Network/HostNames; hostnamed's observer persists it to SCPrefs,
-# which flows back to the kernel hostname. hostnametest verifies all four
-# surfaces (kernel + Setup:/System + Setup:/Network/HostNames) carry
-# <fixture>-2.
+# State:/Network/HostNames; hostnamed's observer has the kernel hostname
+# follow it. hostnametest verifies the kernel carries <fixture>-2 while the
+# ComputerName stays <fixture>.
 #
 # Non-gating WARN (timing-flaky trigger, see #320). The conflict-rename
 # *does* work end to end when it fires (confirmed in CI and on real VMs),
@@ -1621,10 +1620,10 @@ expect {
         puts "\nWARN: HOSTNAMED-BONJOUR-RENAME marker not seen (conflict trigger did not fire in window; see #320)"
     }
     "HOSTNAMED-BONJOUR-RENAME-FAIL" {
-        puts "\nWARN: hostnamed Bonjour conflict-rename did not persist the -2 suffix in the CI window (timing; see #320)"
+        puts "\nWARN: hostnamed Bonjour conflict-rename did not apply the -2 suffix in the CI window (timing; see #320)"
     }
     "HOSTNAMED-BONJOUR-RENAME-OK" {
-        puts "\nOK: hostnamed persisted mDNSResponder's Bonjour conflict-rename (<fixture>.local collision -> <fixture>-2 in SCPrefs + kernel)"
+        puts "\nOK: hostnamed followed mDNSResponder's Bonjour conflict-rename (<fixture>.local collision -> <fixture>-2 in the kernel, ComputerName kept)"
     }
 }
 

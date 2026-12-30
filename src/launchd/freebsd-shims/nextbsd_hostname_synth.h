@@ -31,6 +31,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __FreeBSD__
 #include <kenv.h>
@@ -158,6 +159,68 @@ nbhs_synthesize_from(const char *version, const char *product, char *out,
 	    sizeof(name)) == 0)
 		(void)snprintf(name, sizeof(name), "%s", NBHS_LAST_RESORT);
 	(void)snprintf(out, outsz, "%s", name);
+}
+
+/*
+ * Is `name` what Bonjour renames `desired` to after a clash? mDNSResponder
+ * appends "-<n>" to the first label, raises an existing number instead of
+ * appending a second one, and cuts long names to fit.
+ */
+static inline int
+nbhs_is_conflict_name(const char *name, const char *desired)
+{
+	size_t len, dash, dlen, stem, num;
+	unsigned long n, old;
+
+	if (name == NULL || desired == NULL) {
+		return (0);
+	}
+	len = strlen(name);
+	dash = len;
+	while (dash > 0 && isdigit((unsigned char)name[dash - 1])) {
+		dash--;
+	}
+	if (dash == len || dash < 2 || name[dash - 1] != '-') {
+		return (0);
+	}
+	n = strtoul(name + dash, NULL, 10);
+	num = dash;		/* first digit */
+	dash--;			/* stem length */
+
+	dlen = strcspn(desired, ".");
+	stem = dlen;
+	while (stem > 0 && isdigit((unsigned char)desired[stem - 1])) {
+		stem--;
+	}
+	old = 1;
+	if (stem < dlen && stem > 1 && desired[stem - 1] == '-') {
+		old = strtoul(desired + stem, NULL, 10);
+		dlen = stem - 1;
+	}
+	if (n <= old || strncmp(name, desired, dash) != 0) {
+		return (0);
+	}
+	/* A cut can end up to three bytes early at a UTF-8 boundary. */
+	return (dash == dlen || (dash < dlen &&
+	    dash + 3 >= NBHS_NAME_MAX - (len - num + 1)));
+}
+
+/*
+ * The host name the preferences ask for, NULL when they hold none.
+ * `resolved` is the name Bonjour is using after a clash: it stands in for the
+ * ComputerName while that lasts, but is never saved over what was chosen.
+ */
+static inline const char *
+nbhs_prefs_hostname(const char *hostname, const char *computer,
+    const char *resolved)
+{
+	if (hostname != NULL) {
+		return (hostname);
+	}
+	if (nbhs_is_conflict_name(resolved, computer)) {
+		return (resolved);
+	}
+	return (computer);
 }
 
 #ifdef __FreeBSD__

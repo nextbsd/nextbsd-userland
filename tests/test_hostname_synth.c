@@ -28,6 +28,22 @@ check(const char *version, const char *product, const char *want)
 	}
 }
 
+static void
+check_kernel(const char *hostname, const char *computer,
+    const char *resolved, const char *want)
+{
+	const char *got = nbhs_prefs_hostname(hostname, computer, resolved);
+
+	if ((got == NULL) != (want == NULL) ||
+	    (got != NULL && strcmp(got, want) != 0)) {
+		printf("PREFS-HOSTNAME-FAIL: (%s, %s, %s) -> '%s', want '%s'\n",
+		    hostname ? hostname : "NULL", computer ? computer : "NULL",
+		    resolved ? resolved : "NULL", got ? got : "NULL",
+		    want ? want : "NULL");
+		assert(0);
+	}
+}
+
 int
 main(void)
 {
@@ -65,6 +81,30 @@ main(void)
 		    sizeof(small));
 		assert(strcmp(small, "Virtu") == 0);
 	}
+	/* A Bonjour clash suffixes the network name only, while it lasts. */
+	check_kernel(NULL, "studio", NULL, "studio");
+	check_kernel(NULL, "studio", "studio-2", "studio-2");
+	check_kernel(NULL, "studio", "studio-57", "studio-57");
+	check_kernel(NULL, "My Machine", "My Machine-2", "My Machine-2");
+	check_kernel(NULL, "lab.example", "lab-2", "lab-2");
+	check_kernel(NULL, "room-12", "room-13", "room-13");
+	/* A HostName set on its own always wins. */
+	check_kernel("fixed", "studio", "studio-2", "fixed");
+	check_kernel("fixed", NULL, NULL, "fixed");
+	/* A suffixed name left from before a rename does not apply. */
+	check_kernel(NULL, "attic", "studio-2", "attic");
+	check_kernel(NULL, "studio-3", "studio-2", "studio-3");
+	check_kernel(NULL, "studio", "studio", "studio");
+	check_kernel(NULL, "studio", "studio-", "studio");
+	check_kernel(NULL, "studio", "studio-2a", "studio");
+	check_kernel(NULL, "studio", "studios-2", "studio");
+	/* Long names are cut to keep the suffix within one DNS label. */
+	check_kernel(NULL,
+	    "abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefgh",
+	    "abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdef-2",
+	    "abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdef-2");
+	/* No name chosen: nothing for the preferences to say. */
+	check_kernel(NULL, NULL, "NextBSD-2", NULL);
 	puts("HOSTNAME-SYNTH-OK: early-init and hostnamed share one synthesis");
 	return (0);
 }

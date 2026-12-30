@@ -49,8 +49,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "nextbsd_hostname_synth.h"
+
 /* hostnamed.c's logger. */
 extern void	xlog(const char *fmt, ...);
+
+/* hostname_observer.c: the name Bonjour uses after a clash, NULL if none. */
+extern CFStringRef	hostname_observer_copy_resolved_name(
+    SCDynamicStoreRef store);
+
+CFStringRef	prefs_monitor_republish(void);
 
 /* Internal state — singleton per process. */
 struct prefs_monitor_state {
@@ -93,6 +101,36 @@ static CFStringRef
 prefs_system_hostname(const struct prefs_names *names)
 {
 	return (names->host != NULL ? names->host : names->computer);
+}
+
+static const char *
+utf8_name(CFStringRef name, char *buf, size_t size)
+{
+	if (name == NULL || !CFStringGetCString(name, buf, (CFIndex)size,
+	    kCFStringEncodingUTF8)) {
+		return (NULL);
+	}
+	return (buf);
+}
+
+/* prefs_system_hostname() with a Bonjour clash taken into account. Caller
+ * releases. */
+static CFStringRef
+copy_current_hostname(SCDynamicStoreRef store, const struct prefs_names *names)
+{
+	char hbuf[256], cbuf[256], rbuf[256];
+	CFStringRef resolved;
+	const char *name;
+
+	resolved = hostname_observer_copy_resolved_name(store);
+	name = nbhs_prefs_hostname(utf8_name(names->host, hbuf, sizeof(hbuf)),
+	    utf8_name(names->computer, cbuf, sizeof(cbuf)),
+	    utf8_name(resolved, rbuf, sizeof(rbuf)));
+	if (resolved != NULL) {
+		CFRelease(resolved);
+	}
+	return (name == NULL ? NULL :
+	    CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8));
 }
 
 /* Read the configured ComputerName straight from SCPrefs, without
@@ -232,11 +270,15 @@ publish_hostnames(SCDynamicStoreRef store, CFStringRef name)
 static void
 apply(SCDynamicStoreRef store, const struct prefs_names *names)
 {
-	CFStringRef local;
+	CFStringRef local, host;
 
 	if (store == NULL)
 		return;
-	publish_setup_system(store, names->computer, names->host);
+	host = copy_current_hostname(store, names);
+	publish_setup_system(store, names->computer, host);
+	if (host != NULL) {
+		CFRelease(host);
+	}
 	local = (names->local != NULL) ? names->local : names->computer;
 	if (local != NULL) {
 		publish_hostnames(store, local);
@@ -312,6 +354,20 @@ prefs_cb(SCPreferencesRef prefs, SCPreferencesNotification type,
 		log_publish("re-publishing", &names);
 	apply(st->store, &names);
 	release_prefs_names(&names);
+}
+
+CFStringRef
+prefs_monitor_republish(void)
+{
+	struct prefs_names names;
+	CFStringRef name;
+
+	SCPreferencesSynchronize(g_state.prefs);
+	read_prefs_names(g_state.prefs, &names);
+	apply(g_state.store, &names);
+	name = copy_current_hostname(g_state.store, &names);
+	release_prefs_names(&names);
+	return (name);
 }
 
 /* Entry: open SCPrefs + SCDS, register the SCPrefs callback on the

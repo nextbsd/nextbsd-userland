@@ -86,7 +86,7 @@ main(int argc, char **argv)
 {
 	SCDynamicStoreRef store = NULL;
 	CFStringRef session = NULL;
-	char *cn = NULL, *hn = NULL, *lhn = NULL;
+	char *cn = NULL, *hn = NULL, *lhn = NULL, *state = NULL;
 	char kn[KERN_LIMIT];
 	const char *expected;
 	const char *ok_marker, *fail_marker, *mode_label;
@@ -176,14 +176,38 @@ main(int argc, char **argv)
 	 *     empty in these rounds by construction. Only assert kernel
 	 *     hostname equals expected. */
 	if (expected != NULL) {
-		/* BONJOUR-RENAME (iter 5 / #156): after mDNSResponder's
-		 * conflict-rename the observer persists the resolved name to
-		 * SCPrefs ComputerName, so prefs_monitor mirrors it into both
-		 * Setup: keys exactly like the PREFS path — assert all four
-		 * surfaces, not just the kernel. */
 		const Boolean uses_setup_mirror = (argc < 3 ||
-		    strcmp(argv[2], "PREFS") == 0 ||
-		    strcmp(argv[2], "BONJOUR-RENAME") == 0);
+		    strcmp(argv[2], "PREFS") == 0);
+
+		/* BONJOUR-RENAME (#156): <expected> is "<chosen>-2". Only the
+		 * kernel and the name in use carry the suffix; what was chosen
+		 * must be left as it was. */
+		if (argc >= 3 && strcmp(argv[2], "BONJOUR-RENAME") == 0) {
+			const size_t len = strlen(expected);
+			const size_t chosen = len > 2 ? len - 2 : 0;
+
+			state = read_dict_string(store,
+			    "State:/Network/HostNames", "LocalHostName");
+			if (cn == NULL || lhn == NULL || state == NULL ||
+			    strlen(cn) != chosen || strlen(lhn) != chosen ||
+			    strncmp(cn, expected, chosen) != 0 ||
+			    strncmp(lhn, expected, chosen) != 0 ||
+			    strcmp(state, expected) != 0 ||
+			    strcmp(kn, expected) != 0) {
+				(void)printf("%s: expected='%s' but "
+				    "ComputerName='%s' LocalHostName='%s' "
+				    "in use='%s' kernel='%s'\n", fail_marker,
+				    expected, cn ? cn : "<absent>",
+				    lhn ? lhn : "<absent>",
+				    state ? state : "<absent>", kn);
+				goto out;
+			}
+			(void)printf("%s: hostname='%s', ComputerName='%s' "
+			    "kept (%s)\n", ok_marker, expected, cn,
+			    mode_label);
+			rc = 0;
+			goto out;
+		}
 
 		if (uses_setup_mirror) {
 			if (cn == NULL || hn == NULL || lhn == NULL) {
@@ -242,6 +266,7 @@ out:
 	free(cn);
 	free(hn);
 	free(lhn);
+	free(state);
 	if (store != NULL) CFRelease(store);
 	if (session != NULL) CFRelease(session);
 	return (rc);

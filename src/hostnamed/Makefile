@@ -6,8 +6,8 @@
 #   prefs_monitor.c        — SCPrefs → SCDS Setup: keys bridge.
 #   hostname_observer.c    — watches State:/Network/HostNames for
 #                            mDNSResponder's Bonjour conflict-rename
-#                            feedback; persists the resolved name to
-#                            SCPrefs ComputerName (#156).
+#                            feedback; the kernel hostname follows it, the
+#                            preferences are left alone (#156).
 #   freebsd-shim/shim.c    — ip_plugin.h externs, SCPrivate SPI subset,
 #                            freebsd_synthesize_hostname, synthesis
 #                            machinery.

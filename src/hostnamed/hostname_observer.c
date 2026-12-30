@@ -15,36 +15,27 @@
  *
  * iter 5 fills that stub: mDNSResponder now writes the resolved label to
  * State:/Network/HostNames (the SCDynamicStore "actual name in use"
- * surface — see src/mDNSResponder/mDNSPosix/mDNSConfigStore.c
+ * surface - see src/mDNSResponder/mDNSPosix/mDNSConfigStore.c
  * mDNSConfigStorePublishResolvedHostName). This observer subscribes to that
- * State: key and, on a resolved-name change, persists it into SCPreferences
- * /System/System ComputerName, commits and applies — the same write the
- * hostnameprefset CI fixture performs. prefs_monitor's SCPrefs callback then republishes
- * Setup:/System + Setup:/Network/HostNames, and the vendored set-hostname.c
- * decision engine sets the kernel hostname. Convergence:
+ * State: key and has the kernel hostname follow it:
  *
  *   mDNS conflict -> State:/Network/HostNames = "foo-2"
- *     -> [this observer] SCPrefs ComputerName = "foo-2" + commit + apply
- *     -> prefs_monitor republishes Setup:/{System,Network/HostNames} = "foo-2"
- *     -> mDNSConfigStore re-adopts desired "foo-2", re-probes foo-2.local
- *        (now unique) -> no further rename -> no further State: write.
+ *     -> [this observer] prefs_monitor republishes Setup:/System HostName
+ *        = "foo-2" for set-hostname.c, and sethostname("foo-2")
+ *   desired name changes -> mDNSResponder removes the State: key
+ *     -> [this observer] everything follows the preferences again.
+ *
+ * Nothing is saved: as on Darwin, a clash never touches the ComputerName a
+ * person chose, and a saved suffix could not be told from a chosen name once
+ * the other machine is gone. Bonjour suffixes again on the next boot if the
+ * clash is still there.
  *
  * NO-LOOP. We watch only State:/Network/HostNames. prefs_monitor writes
- * Setup: (not State:), and mDNSResponder rewrites State: only on an actual
- * conflict — which won't recur once the unique "-2" name is adopted. The
- * compare-before-write guard (resolved == current ComputerName -> skip) is
- * a belt-and-suspenders second line of defence.
- *
- * Apple-divergence note: #156 specifies persisting into ComputerName. Real
- * macOS only suffixes LocalHostName and leaves the user's ComputerName
- * untouched. Targeting ComputerName here is a deliberate choice for the
- * headless server port (ComputerName is the single name source the rest of
- * the chain keys off); flip the path string below to a LocalHostName pref
- * if Apple-exact semantics are wanted later.
+ * Setup: (not State:), and mDNSResponder leaves its own hostlabel alone as
+ * long as the desired name in Setup: does not change.
  */
 
 #include <SystemConfiguration/SCDynamicStore.h>
-#include <SystemConfiguration/SCPreferences.h>
 #include <SystemConfiguration/SCSchemaDefinitions.h>
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -61,6 +52,12 @@
 /* hostnamed.c's logger. */
 extern void	xlog(const char *fmt, ...);
 
+/* prefs_monitor.c: publish the preferences' names again; the host name they
+ * ask for, NULL when they hold none. */
+extern CFStringRef	prefs_monitor_republish(void);
+
+CFStringRef	hostname_observer_copy_resolved_name(SCDynamicStoreRef store);
+
 /* Internal state — singleton per process. */
 struct observer_state {
 	SCDynamicStoreRef	store;
@@ -72,8 +69,8 @@ static struct observer_state g_state;
  * the key mDNSResponder writes after a Bonjour conflict-rename. NULL if the
  * key/value is absent (the common case: no conflict has occurred). Caller
  * releases. */
-static CFStringRef
-read_state_local_hostname(SCDynamicStoreRef store)
+CFStringRef
+hostname_observer_copy_resolved_name(SCDynamicStoreRef store)
 {
 	CFStringRef key, name = NULL;
 	CFDictionaryRef dict;
@@ -99,129 +96,42 @@ read_state_local_hostname(SCDynamicStoreRef store)
 	return (name);
 }
 
-/* Read the current SCPrefs ComputerName from /System/System, so we only
- * persist (and trigger the downstream republish chain) when the resolved
- * name actually differs. NULL if absent. Caller releases. */
-static CFStringRef
-read_prefs_computer_name(void)
-{
-	SCPreferencesRef prefs;
-	CFStringRef path, name = NULL;
-	CFDictionaryRef sysdict;
-
-	prefs = SCPreferencesCreate(NULL,
-	    CFSTR("com.apple.hostnamed.observer.read"), NULL);
-	if (prefs == NULL)
-		return (NULL);
-	path = CFStringCreateWithCString(NULL, "/System/System",
-	    kCFStringEncodingUTF8);
-	if (path != NULL) {
-		sysdict = SCPreferencesPathGetValue(prefs, path);
-		CFRelease(path);
-		if (sysdict != NULL &&
-		    CFGetTypeID(sysdict) == CFDictionaryGetTypeID()) {
-			CFStringRef v = CFDictionaryGetValue(sysdict,
-			    CFSTR("ComputerName"));
-			if (v != NULL && CFGetTypeID(v) == CFStringGetTypeID())
-				name = CFStringCreateCopy(NULL, v);
-		}
-	}
-	CFRelease(prefs);
-	return (name);
-}
-
-/* Persist `name` into SCPreferences /System/System ComputerName, commit
- * and apply. Mirrors hostnameprefset.c. Returns 0 on success. The apply fires
- * prefs_monitor's SCPrefs callback, which republishes the Setup: keys the
- * set-hostname.c engine reads. */
-static int
-persist_computer_name(CFStringRef name)
-{
-	SCPreferencesRef prefs;
-	CFStringRef path, key;
-	CFMutableDictionaryRef dict;
-	int rc = -1;
-
-	prefs = SCPreferencesCreate(NULL,
-	    CFSTR("com.apple.hostnamed.observer"), NULL);
-	if (prefs == NULL) {
-		xlog("hostname_observer: SCPreferencesCreate failed: %s",
-		    SCErrorString(SCError()));
-		return (-1);
-	}
-	path = CFStringCreateWithCString(NULL, "/System/System",
-	    kCFStringEncodingUTF8);
-	key = CFStringCreateWithCString(NULL, "ComputerName",
-	    kCFStringEncodingUTF8);
-	dict = CFDictionaryCreateMutable(NULL, 0,
-	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	if (path != NULL && key != NULL && dict != NULL) {
-		CFDictionarySetValue(dict, key, name);
-		if (!SCPreferencesPathSetValue(prefs, path, dict))
-			xlog("hostname_observer: PathSetValue failed: %s",
-			    SCErrorString(SCError()));
-		else if (!SCPreferencesCommitChanges(prefs))
-			xlog("hostname_observer: CommitChanges failed: %s",
-			    SCErrorString(SCError()));
-		else if (!SCPreferencesApplyChanges(prefs))
-			xlog("hostname_observer: ApplyChanges failed: %s",
-			    SCErrorString(SCError()));
-		else
-			rc = 0;
-	}
-	if (dict != NULL) CFRelease(dict);
-	if (key != NULL) CFRelease(key);
-	if (path != NULL) CFRelease(path);
-	CFRelease(prefs);
-	return (rc);
-}
-
-/* Core action: read the resolved name from State:, and if it differs from
- * the current SCPrefs ComputerName, persist it. Shared by the initial
- * startup check and the SCDS change callback. */
+/* Core action: have the kernel hostname follow the resolved name appearing
+ * or going away. Shared by the initial startup check and the SCDS change
+ * callback. */
 static void
 reconcile(SCDynamicStoreRef store)
 {
-	CFStringRef resolved, current;
-	char rbuf[256];
+	CFStringRef resolved, name;
+	char buf[256];
 
-	resolved = read_state_local_hostname(store);
-	if (resolved == NULL)
-		return;	/* no conflict-resolved name published (yet) */
-
-	if (!CFStringGetCString(resolved, rbuf, sizeof(rbuf),
-	    kCFStringEncodingUTF8))
-		rbuf[0] = '\0';
-
-	current = read_prefs_computer_name();
-	if (current != NULL && CFEqual(current, resolved)) {
-		/* Already persisted — nothing to do (loop guard). */
-		CFRelease(current);
+	resolved = hostname_observer_copy_resolved_name(store);
+	name = prefs_monitor_republish();
+	/* With no chosen name the suffixed default is all there is. */
+	if (name == NULL && resolved != NULL) {
+		name = CFRetain(resolved);
+	}
+	/* set-hostname.c does not learn of every Setup: change from our
+	 * configd, so the kernel is set here as well. */
+	if (name != NULL && CFStringGetCString(name, buf, sizeof(buf),
+	    kCFStringEncodingUTF8) && buf[0] != '\0') {
+		if (sethostname(buf, (int)strlen(buf)) != 0) {
+			xlog("hostname_observer: sethostname('%s') failed", buf);
+		} else if (resolved != NULL) {
+			xlog("hostname_observer: Bonjour renamed this host; "
+			    "kernel hostname '%s', preferences untouched", buf);
+		}
+	}
+	if (name != NULL) {
+		CFRelease(name);
+	}
+	if (resolved != NULL) {
 		CFRelease(resolved);
-		return;
 	}
-	if (current != NULL)
-		CFRelease(current);
-
-	if (persist_computer_name(resolved) == 0) {
-		/*
-		 * Persisting to SCPrefs is the durable record. Apply the resolved
-		 * name to the kernel directly here as well, so it takes effect
-		 * without waiting for set-hostname.c to run. set-hostname.c
-		 * converges on the same value on its next run (ComputerName now
-		 * equals rbuf), so this does not fight the engine.
-		 */
-		if (rbuf[0] != '\0' &&
-		    sethostname(rbuf, (int)strlen(rbuf)) != 0)
-			xlog("hostname_observer: sethostname('%s') failed", rbuf);
-		xlog("hostname_observer: persisted + applied conflict-resolved "
-		    "hostname '%s' (SCPrefs ComputerName + kernel)", rbuf);
-	}
-	CFRelease(resolved);
 }
 
 /* SCDS callback: State:/Network/HostNames changed (mDNSResponder published
- * a conflict-resolved name). Reconcile into SCPrefs. */
+ * a conflict-resolved name, or removed it). */
 static void
 observer_cb(SCDynamicStoreRef store, CFArrayRef changedKeys, void *info)
 {
@@ -295,8 +205,8 @@ hostname_observer_start(dispatch_queue_t queue)
 		return (-1);
 	}
 
-	/* Initial reconcile: if mDNSResponder already published a resolved
-	 * name before this observer subscribed, persist it now. */
+	/* Initial reconcile: mDNSResponder may have published a resolved
+	 * name before this observer subscribed. */
 	reconcile(g_state.store);
 
 	xlog("hostname_observer: watching State:/Network/HostNames for "

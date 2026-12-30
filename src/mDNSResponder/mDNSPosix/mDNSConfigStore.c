@@ -70,7 +70,7 @@
  * "<name>-2", PosixDaemon.c's mDNS_StatusCallback calls
  * mDNSConfigStorePublishResolvedHostName(), which writes the resolved
  * label to State:/Network/HostNames. hostnamed's observer watches that
- * State: key and persists the resolved name to SCPreferences. Setup: =
+ * State: key and has the kernel hostname follow it, saving nothing. Setup: =
  * desired, State: = actual-after-conflict — Apple's split. Because mDNS
  * no longer watches State:, the write-back cannot re-trigger our own
  * recompute, and a g_desired_host guard keeps a later recompute from
@@ -446,7 +446,7 @@ label_to_cstr(const domainlabel *label, char *out, size_t outsz)
  * Apple's Setup:/State: split: Setup: carries the user/prefs DESIRED name
  * (owned by prefs_monitor); State: carries the ACTUAL name now in use after
  * mDNSResponder's conflict-rename. hostnamed's observer watches the State:
- * key and persists the resolved name back to SCPreferences (#156). */
+ * key and follows it with the kernel hostname (#156). */
 static void
 write_state_local_hostname(SCDynamicStoreRef store, const char *label)
 {
@@ -474,7 +474,7 @@ write_state_local_hostname(SCDynamicStoreRef store, const char *label)
 }
 
 /* Publish mDNSResponder's conflict-resolved dot-local host name to the
- * SCDynamicStore so hostnamed can persist it (#156). Called from
+ * SCDynamicStore for hostnamed (#156). Called from
  * PosixDaemon.c's mDNS_StatusCallback on every successful registration
  * (mStatus_NoError); the guards below make it a no-op unless a real
  * conflict-rename produced a hostlabel that differs from the desired name
@@ -505,7 +505,7 @@ mDNSConfigStorePublishResolvedHostName(void)
 	write_state_local_hostname(g_store, cur);
 	(void)fprintf(stderr, "mDNSResponder MDNS-RENAME-PUBLISHED: "
 	    "conflict-resolved LocalHostName='%s' -> State:/Network/HostNames "
-	    "(desired differed; hostnamed will persist)\n", cur);
+	    "(desired differed)\n", cur);
 	(void)fflush(stderr);
 }
 

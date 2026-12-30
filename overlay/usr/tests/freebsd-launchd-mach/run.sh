@@ -3037,8 +3037,8 @@ fi
 # the Setup: key) re-adopts <fixture> and re-probes <fixture>.local, which
 # the fixture already owns -> mDNSCore renames the daemon host label to
 # <fixture>-2 and PosixDaemon.c publishes it to State:/Network/HostNames.
-# hostnamed's observer persists <fixture>-2 to SCPrefs ComputerName, which
-# flows back through prefs_monitor + set-hostname.c to the kernel hostname.
+# hostnamed's observer sets the kernel hostname to <fixture>-2, leaving the
+# SCPrefs ComputerName alone.
 echo "==> hostnamed ROUND 5 (Bonjour conflict-rename)"
 HOSTNAMED_BONJOUR_FIXTURE="hostnamed-iter5-fixture"
 HOSTNAMED_BONJOUR_RESOLVED="${HOSTNAMED_BONJOUR_FIXTURE}-2"
@@ -3071,8 +3071,8 @@ if [ -x /usr/tests/freebsd-launchd-mach/hostnamedbonjourset ] && \
             "$HOSTNAMED_BONJOUR_FIXTURE"
         # Poll up to 30s for the full round-trip to converge on the -2
         # suffix, rather than a fixed sleep. Each hop (mDNS adopt+probe ->
-        # conflict-rename -> State: publish -> observer persist -> prefs
-        # republish -> sethostname) is gated on the periodic IPv4 churn that
+        # conflict-rename -> State: publish -> observer
+        # -> sethostname) is gated on the periodic IPv4 churn that
         # drives the recompute (Setup: change-notify is unreliable in our
         # configd), so allow several churn cycles.
         for i in $(seq 1 30); do
