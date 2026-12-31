@@ -48,7 +48,7 @@ BSD-2-Clause, in two new files that are not upstream's:
 
 | File | Purpose |
 |---|---|
-| `mDNSPosix/StaticServices.c` | Registers every `*.plist` in `/Local/Library/Preferences/mDNSResponder/Services/` through `mDNS_RegisterService()` and keeps the set in step with the directory via `kqueue(2)` `EVFILT_VNODE`, so a one-shot tool such as `dscli promote` can announce a service and exit. File format: `Name`, `Type`, `Port`, optional `Domain`, `Host`, `TXT` dict. |
+| `mDNSPosix/StaticServices.c` | Registers every `*.plist` in `/Local/Library/Preferences/mDNSResponder/Services/` through `mDNS_RegisterService()` and keeps the set in step with the directory via `kqueue(2)` `EVFILT_VNODE`, so a one-shot tool such as `dscli promote` can announce a service and exit. File format: `Type`, `Port`, optional `Name` (without it the computer's name, followed across renames), `Domain`, `Host`, `TXT` dict. |
 | `mDNSPosix/nbsd_plist.[ch]` | The small XML plist reader, copied from `src/nss_directory_services/plist.[ch]` (same repo, BSD-2); keep in sync by copying. |
 
 Everything else in PosixDaemon.c is unchanged.
