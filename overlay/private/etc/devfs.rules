@@ -12,3 +12,7 @@
 # keyboard or mouse that appears after it dropped root.
 add path 'drm/*' mode 0660 group video
 add path 'input/event*' mode 0660 group video
+
+# The USB MIDI devices are for whoever uses the computer, as the audio ones
+# are; the kernel creates them closed to all but root and a group.
+add path 'umidi*' mode 0666
