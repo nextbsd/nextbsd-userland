@@ -51,6 +51,12 @@ BSD-2-Clause, in two new files that are not upstream's:
 | `mDNSPosix/StaticServices.c` | Registers every `*.plist` in `/Local/Library/Preferences/mDNSResponder/Services/` through `mDNS_RegisterService()` and keeps the set in step with the directory via `kqueue(2)` `EVFILT_VNODE`, so a one-shot tool such as `dscli promote` can announce a service and exit. File format: `Name`, `Type`, `Port`, optional `Domain`, `Host`, `TXT` dict. |
 | `mDNSPosix/nbsd_plist.[ch]` | The small XML plist reader, copied from `src/nss_directory_services/plist.[ch]` (same repo, BSD-2); keep in sync by copying. |
 
+### `mDNSPosix/PosixDaemon.c` — quiet log by default
+
+`main()` no longer sets `mDNS_LoggingEnabled`; SIGUSR2 toggles it together
+with debug level logging. Upstream relies on the syslog level to drop the
+per-operation messages, which `-debug` bypasses.
+
 Everything else in PosixDaemon.c is unchanged.
 
 ### `mDNSPosix/mDNSPosix.c` — PF_SYSTEM link listener (nextbsd-userland#347)

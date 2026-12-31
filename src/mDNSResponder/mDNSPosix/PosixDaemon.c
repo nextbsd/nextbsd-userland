@@ -203,6 +203,7 @@ mDNSlocal mStatus MainLoop(mDNS *m) // Loop until we quit.
         if (sigismember(&signals, SIGUSR2))
         {
             mDNS_DebugLoggingEnabled = !mDNS_DebugLoggingEnabled;
+            mDNS_LoggingEnabled = mDNS_DebugLoggingEnabled;
             LogMsg("Received SIGUSR2 - %s debug level logging.", mDNS_DebugLoggingEnabled ? "Enable" : "Disable");
         }
         // SIGPIPE happens when we try to write to a dead client; death should be detected soon in request_callback() and cleaned up.
@@ -229,8 +230,9 @@ int main(int argc, char **argv)
     // serves AF_UNIX uds clients).
     (void)mDNSResponderMachBridgeInit();
 
-    // Enable mDNSResponder logging by default.
-    mDNS_LoggingEnabled = mDNStrue;
+    // NextBSD: per-client and per-record logging stays off (SIGUSR2 turns
+    // it on). Under -debug every message lands in a file that nothing
+    // rotates, with no syslog level to filter it, and fills the disk.
 
     LogMsg("%s starting", mDNSResponderVersionString);
 
