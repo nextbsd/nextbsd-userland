@@ -1,0 +1,60 @@
+.\" Copyright (C) 2026 The NextBSD Project
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 30, 2026
+.Dt NETBOOTD 8
+.Os
+.Sh NAME
+.Nm netbootd
+.Nd start other computers from NextBSD's live ISO over the network
+.Sh SYNOPSIS
+.Nm
+.Fl d Ar folder
+.Sh DESCRIPTION
+.Nm
+is what Server.app's Network Boot runs.
+.Xr serveradmin 8
+.Cm netboot
+fills
+.Ar folder
+and turns it on; it ships off.
+.Pp
+It answers three kinds of DHCP client, and no others: PXE firmware, which it
+gives iPXE; iPXE, which it gives a script that starts the ISO; and a NextBSD
+live ISO that is starting, which it gives the ISO's address in the
+.Li root-path
+option.
+It works next to the network's own DHCP server and gives out no addresses, so
+a network without a DHCP server needs one first.
+The live ISO identifies itself with the user class
+.Dq NextBSD
+and asks for the address it already has; the answer is that address again.
+.Pp
+The client's architecture, DHCP option 93, decides which files it gets:
+.Bl -column "x86-64 UEFI" "ipxe-x86_64.efi" "NextBSD-amd64.iso"
+.It BIOS Ta Pa undionly.kpxe Ta Pa NextBSD-amd64.iso
+.It x86-64 UEFI Ta Pa ipxe-x86_64.efi Ta Pa NextBSD-amd64.iso
+.It arm64 UEFI Ta Pa ipxe-arm64.efi Ta Pa NextBSD-arm64.iso
+.El
+.Pp
+A client whose files aren't in
+.Ar folder
+isn't answered.
+Those files are the only ones
+.Nm
+serves, the ISOs by HTTP on port 8069 and the rest by TFTP, to anyone on the
+network and without encryption.
+It uses UDP ports 67, 69 and 4011, and runs as
+.Dq nobody ,
+confined to
+.Ar folder ,
+once it has them.
+.Sh FILES
+.Bl -tag -width indent -compact
+.It Pa /var/netboot
+the folder
+.It Pa /var/log/netbootd.log
+who was given what
+.It Pa /System/Library/LaunchDaemons/org.nextbsd.netbootd.plist
+.El
+.Sh SEE ALSO
+.Xr serveradmin 8

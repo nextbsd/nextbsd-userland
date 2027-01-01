@@ -28,9 +28,10 @@ is accepted anywhere and changes nothing: every answer is JSON.
 also accepted anywhere, makes the long jobs
 .Cm ( jailbase setup ,
 .Cm upgrade ,
-.Cm remove
+.Cm remove ,
+.Cm jail create
 and
-.Cm jail create )
+.Cm netboot on )
 print one line of JSON per step, package and transfer update before the
 answer, for example
 .Dl {"progress":{"step":"download","n":2,"of":4,"label":"Download packages"}}
@@ -234,6 +235,23 @@ turns
 on, and
 .Cm send off
 turns it off unless there are jails.
+.It Cm netboot status | on Cm desktop | server | Cm off | remove
+Other computers start NextBSD's live ISO from this one over the wired
+network, with
+.Xr netbootd 8 .
+.Cm on
+downloads iPXE and the newest ISOs of that edition for both architectures
+into
+.Pa /var/netboot ,
+as far as they aren't there already, checks them against their SHA-256, and
+turns
+.Xr netbootd 8
+on; run again, it updates them.
+.Cm off
+keeps the downloads,
+.Cm remove
+deletes them.
+The network needs a DHCP server of its own, such as its router.
 .It Cm log sessions | recent Op Ar n | search Ar word
 Who is signed in, and recent system log lines.
 .El
@@ -251,11 +269,17 @@ the boot time at which
 .Cm jail linkup
 last started the jails
 .It Pa /System/Library/LaunchDaemons/org.nextbsd.netdumpd.plist
+.It Pa /System/Library/LaunchDaemons/org.nextbsd.netbootd.plist
+.It Pa /var/netboot
+what
+.Cm netboot
+serves
 .El
 .Sh SEE ALSO
 .Xr SettingsHelper 8 ,
 .Xr dspromote 8 ,
 .Xr jail 8 ,
+.Xr netbootd 8 ,
 .Xr netdumpd 8
 .Sh HISTORY
 .Nm
