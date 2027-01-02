@@ -687,11 +687,18 @@ static Boolean __CFRunLoopServiceFileDescriptors(__CFPortSet set, __CFPort port,
         awokenPort = port;
     } else {
         struct kevent awake;
-        struct timespec timeout = {0, 0};
+        struct timespec ts = {0, 0};
+        struct timespec *tsPtr = NULL;
+        if (timeout != TIMEOUT_INFINITY) {
+            ts.tv_sec = timeout / 1000000000UL;
+            ts.tv_nsec = timeout % 1000000000UL;
+            tsPtr = &ts;
+        }
 
-        int r = kevent(set->kq, NULL, 0, &awake, 1, &timeout);
+        int r = kevent(set->kq, NULL, 0, &awake, 1, tsPtr);
 
-        if (r == 0) {
+        // No event, or interrupted by a signal, which leaves awake unset.
+        if (r <= 0) {
             return false;
         }
 
@@ -700,8 +707,13 @@ static Boolean __CFRunLoopServiceFileDescriptors(__CFPortSet set, __CFPort port,
         }
 
         if (awake.filter == EVFILT_READ) {
-            char x;
-            r = read(awake.ident, &x, 1);
+            // One event stands for every wake-up since the last one, so take
+            // all their bytes. Left behind, they pile up until the pipe is
+            // full, and raise an event each time the port is added to a set,
+            // which is on every lap for the main dispatch queue's. A wake-up
+            // after this read raises an event of its own.
+            char buf[256];
+            while (read(awake.ident, buf, sizeof(buf)) == sizeof(buf));
         }
 
         awokenPort = (__CFPort)awake.udata;

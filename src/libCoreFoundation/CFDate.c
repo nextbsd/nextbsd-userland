@@ -168,11 +168,10 @@ CF_PRIVATE void __CFDateInitialize(void) {
     __CFTSRRate = 1.0e7;
     __CF1_TSRRate = 1.0 / __CFTSRRate;
 #elif TARGET_OS_LINUX || TARGET_OS_BSD || TARGET_OS_WASI
-    struct timespec res;
-    if (clock_getres(CLOCK_MONOTONIC, &res) != 0) {
-        HALT;
-    }
-    __CFTSRRate = res.tv_sec + (1000000000 * res.tv_nsec);
+    // mach_absolute_time() counts nanoseconds here, whatever the resolution
+    // of the clock is: 1 ns on Linux, but for example 19 ns on a FreeBSD
+    // system with a 54 MHz timer.
+    __CFTSRRate = 1.0E9;
     __CF1_TSRRate = 1.0 / __CFTSRRate;
 #else
 #error Unable to initialize date
